@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Turns the Astra review on or off for the current claudes session.
+
+Usage: sidecar on | sidecar off. The state is a marker file named after the
+session id in the user's cache directory; its presence means the review is off."""
+
+import os
+import sys
+from pathlib import Path
+
+
+SESSION_ENV = "SIDECAR_SESSION_ID"
+MARKER_DIR = Path.home() / ".cache" / "sidecar"
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) != 1 or args[0] not in ("on", "off"):
+        print("usage: sidecar on|off", file=sys.stderr)
+        sys.exit(2)
+    session_id = os.environ.get(SESSION_ENV)
+    if not session_id:
+        print("sidecar: not inside a claudes session", file=sys.stderr)
+        sys.exit(1)
+    marker = MARKER_DIR / f"off-{session_id}"
+    if args[0] == "off":
+        MARKER_DIR.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    else:
+        marker.unlink(missing_ok=True)
+    print(f"sidecar: Astra review {args[0]} for this session")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,113 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const path = require("node:path");
+const web = path.join(__dirname, "..", "..", "idea_review", "web");
+const Segments = require(path.join(web, "segments.js"));
+const Markdown = require(path.join(web, "markdown.js"));
+
+test("splitLines keeps offsets and drops the trailing empty line", () => {
+  assert.deepStrictEqual(Segments.splitLines("ab\n\ncd\n").map((l) => [l.start, l.end]), [[0, 2], [3, 3], [4, 6]]);
+});
+
+test("changesFromSegments maps added ranges and removals into new-text offsets", () => {
+  const result = Segments.changesFromSegments([
+    { type: "eq", text: "one " },
+    { type: "del", text: "two" },
+    { type: "add", text: "2" },
+    { type: "eq", text: " three" },
+  ]);
+  assert.deepStrictEqual(result.added, [{ start: 4, end: 5 }]);
+  assert.deepStrictEqual(result.removed, [{ at: 4, text: "two" }]);
+});
+
+test("buildPieces covers each line exactly and places removed text", () => {
+  const line = { start: 0, end: 10 };
+  const marks = [{ start: 2, end: 5, cls: "a" }, { start: 4, end: 20, cls: "b" }];
+  const pieces = Segments.buildPieces(line, marks, [{ at: 3, text: "gone" }]);
+  const text = pieces.filter((p) => p.type === "text");
+  assert.deepStrictEqual(text.map((p) => [p.start, p.end]), [[0, 2], [2, 3], [3, 4], [4, 5], [5, 10]]);
+  assert.strictEqual(pieces.filter((p) => p.type === "removed").length, 1);
+  assert.deepStrictEqual(text[3].marks.map((m) => m.cls), ["a", "b"]);
+});
+
+test("lineKinds classifies without altering text", () => {
+  const kinds = Markdown.lineKinds(["# H", "", "> q", "- i", "```", "# not heading", "```", "---", "| a |", "plain"]);
+  assert.deepStrictEqual(kinds, ["h1", "blank", "quote", "list", "fence", "code", "fence", "rule", "table", "text"]);
+});
+
+function runsOf(nodes) {
+  return nodes.flatMap((node) => (node.type === "text" ? [node] : runsOf(node.children || [])));
+}
+
+function allRuns(blocks) {
+  return blocks.flatMap((block) => {
+    if (block.children) {
+      return runsOf(block.children);
+    }
+    if (block.blocks) {
+      return allRuns(block.blocks);
+    }
+    if (block.items) {
+      return block.items.flatMap((item) => allRuns(item.blocks));
+    }
+    return (block.lines || []).map((line) => ({ start: line.start, text: line.text }));
+  });
+}
+
+test("parse builds blocks and every text run is a verbatim slice at its offset", () => {
+  const content =
+    "# Hi *there* 😀 **x**\n\nPara \\*lit\\* `co*de` [a *b*](http://x) <b>raw</b>\nnext\n\n> quote\n> more\n\n- one\n  - nested\n- two\n\n```js\nlet a = 1;\n```\n\n1. first\n\n---\n";
+  const blocks = Markdown.parse(content);
+  assert.deepStrictEqual(blocks.map((b) => b.type), ["heading", "paragraph", "quote", "list", "code", "list", "rule"]);
+  assert.strictEqual(blocks[0].level, 1);
+  assert.strictEqual(blocks[5].ordered, true);
+  const runs = allRuns(blocks);
+  assert.ok(runs.length > 10);
+  runs.forEach((run) => assert.strictEqual(content.substr(run.start, run.text.length), run.text));
+});
+
+test("parse hides syntax, keeps raw HTML as text and gives exact offsets after astral characters", () => {
+  const content = "😀 **bold** <script>x</script>\n";
+  const runs = allRuns(Markdown.parse(content));
+  const bold = runs.find((run) => run.text === "bold");
+  assert.strictEqual(bold.start, content.indexOf("bold"));
+  assert.ok(runs.some((run) => run.text.includes("<script>x</script>")));
+  assert.ok(!runs.some((run) => run.text.includes("**")));
+});
+
+test("link targets are not text runs", () => {
+  const link = Markdown.parse("see [label](http://example.com/x)")[0].children.find((node) => node.type === "link");
+  assert.strictEqual(link.href, "http://example.com/x");
+  assert.deepStrictEqual(runsOf(link.children).map((run) => run.text), ["label"]);
+});
+
+function makeThread(id, status, start) {
+  return { id: id, status: status, position: start === null ? { state: "lost" } : { state: "current", start: start, end: start + 1 } };
+}
+
+test("splitThreads keeps resolved threads out of open and open threads out of resolved", () => {
+  const result = Segments.splitThreads([makeThread(1, "open", 5), makeThread(2, "resolved", 1), makeThread(3, "open", 2)]);
+  assert.deepStrictEqual(result.open.map((t) => t.id), [3, 1]);
+  assert.deepStrictEqual(result.resolved.map((t) => t.id), [2]);
+});
+
+test("splitThreads orders by position, unplaced last, ties by id", () => {
+  const result = Segments.splitThreads([
+    makeThread(4, "resolved", null),
+    makeThread(3, "resolved", 7),
+    makeThread(2, "resolved", 7),
+    makeThread(1, "resolved", 9),
+  ]);
+  assert.deepStrictEqual(result.resolved.map((t) => t.id), [2, 3, 1, 4]);
+});
+
+test("splitThreads moves a thread to the other list when its status flips", () => {
+  const thread = makeThread(1, "open", 0);
+  assert.deepStrictEqual(Segments.splitThreads([thread]).open.map((t) => t.id), [1]);
+  thread.status = "resolved";
+  const resolved = Segments.splitThreads([thread]);
+  assert.deepStrictEqual(resolved.open, []);
+  assert.deepStrictEqual(resolved.resolved.map((t) => t.id), [1]);
+  thread.status = "open";
+  assert.deepStrictEqual(Segments.splitThreads([thread]).resolved, []);
+});

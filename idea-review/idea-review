@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Launcher for the idea-review command line tool."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from idea_review.cli import main  # noqa: E402
+
+sys.exit(main())

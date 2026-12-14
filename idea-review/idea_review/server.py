@@ -1,0 +1,196 @@
+"""Loopback-only HTTP server for the review browser.
+
+It serves a fixed set of static files and a small JSON API. Every request must carry a loopback
+Host header; every write must come from the page's own origin and be a strictly validated JSON
+body. No CORS headers are ever sent.
+"""
+
+import json
+import os
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
+
+from .errors import ReviewError
+from .service import ReviewService
+
+WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+MAX_BODY_BYTES = 256 * 1024
+LOOPBACK_ADDRESS = "127.0.0.1"
+
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
+    "/segments.js": ("segments.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+}
+
+THREAD_ACTION_PATTERN = re.compile(r"^/api/threads/(\d+)/(messages|resolve|reopen)$")
+DRAFT_DELETE_PATTERN = re.compile(r"^/api/messages/(\d+)/delete$")
+
+
+def _require_fields(body, spec):
+    """Check body is a JSON object with exactly the fields in spec ({name: type})."""
+    if not isinstance(body, dict):
+        raise ReviewError("bad_request", "Request body must be a JSON object")
+    if set(body) != set(spec):
+        raise ReviewError("bad_request", "Expected exactly these fields: " + ", ".join(sorted(spec)))
+    for name, expected in spec.items():
+        value = body[name]
+        if isinstance(value, bool) or not isinstance(value, expected):
+            raise ReviewError("bad_request", "Field %s has the wrong type" % name)
+    return body
+
+
+class ReviewHandler(BaseHTTPRequestHandler):
+    server_version = "idea-review"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        return
+
+    # ---- request gatekeeping -----------------------------------------------------
+
+    def _allowed_hosts(self):
+        port = self.server.server_address[1]
+        return {"127.0.0.1:%d" % port, "localhost:%d" % port, "[::1]:%d" % port}
+
+    def _check_origin(self, is_write):
+        host = self.headers.get("Host", "")
+        if host not in self._allowed_hosts():
+            raise ReviewError("bad_host", "Host header is not an allowed loopback address", 403)
+        origin = self.headers.get("Origin")
+        if origin is None and is_write:
+            raise ReviewError("bad_origin", "Writes require an Origin header", 403)
+        if origin is not None and origin != "http://" + host:
+            raise ReviewError("bad_origin", "Origin is not this server", 403)
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        if fetch_site is not None and fetch_site not in ("same-origin", "none"):
+            raise ReviewError("bad_origin", "Cross-site request refused", 403)
+
+    def _read_json_body(self):
+        content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            raise ReviewError("bad_content_type", "Content-Type must be application/json", 415)
+        length_header = self.headers.get("Content-Length")
+        if length_header is None or not length_header.isdigit():
+            raise ReviewError("length_required", "Content-Length is required", 411)
+        length = int(length_header)
+        if length > MAX_BODY_BYTES:
+            raise ReviewError("too_large", "Request body is too large", 413)
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ReviewError("bad_json", "Request body is not valid JSON")
+
+    # ---- responses ---------------------------------------------------------------
+
+    def _send(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status, payload):
+        self._send(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _send_error(self, error):
+        self.close_connection = True
+        self._send_json(error.http_status, {"ok": False, "error": error.as_dict()})
+
+    # ---- routing -----------------------------------------------------------------
+
+    def do_GET(self):
+        try:
+            self._check_origin(is_write=False)
+            path, _, query = self.path.partition("?")
+            if path in STATIC_FILES:
+                name, content_type = STATIC_FILES[path]
+                with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
+                    self._send(200, handle.read(), content_type)
+            elif path == "/api/state":
+                since = parse_qs(query).get("since", [None])[0]
+                self._send_json(200, {"ok": True, **self.server.service.browser_state(since)})
+            else:
+                raise ReviewError("not_found", "No such route", 404)
+        except ReviewError as error:
+            self._send_error(error)
+
+    def do_POST(self):
+        try:
+            self._check_origin(is_write=True)
+            body = self._read_json_body()
+            result = self._route_write(self.path, body)
+            self._send_json(200, {"ok": True, **result})
+        except ReviewError as error:
+            self._send_error(error)
+
+    def _method_not_allowed(self):
+        self._send_json(405, {"ok": False, "error": {"code": "method_not_allowed", "message": "Method not allowed"}})
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _method_not_allowed
+
+    def _route_write(self, path, body):
+        service = self.server.service
+        if path == "/api/threads":
+            fields = _require_fields(body, {"start": int, "end": int, "quote": str, "body": str})
+            return service.human_new_thread(fields["start"], fields["end"], fields["quote"], fields["body"])
+        if path == "/api/send":
+            _require_fields(body, {})
+            return service.send()
+        if path == "/api/commit":
+            fields = _require_fields(body, {"sha": str})
+            return service.commit(fields["sha"])
+        if path == "/api/stop":
+            _require_fields(body, {})
+            return service.stop()
+        thread_match = THREAD_ACTION_PATTERN.match(path)
+        if thread_match:
+            thread_id, action = int(thread_match.group(1)), thread_match.group(2)
+            if action == "messages":
+                fields = _require_fields(body, {"body": str})
+                return service.human_reply(thread_id, fields["body"])
+            _require_fields(body, {})
+            return service.set_thread_status(thread_id, "resolved" if action == "resolve" else "open")
+        delete_match = DRAFT_DELETE_PATTERN.match(path)
+        if delete_match:
+            _require_fields(body, {})
+            return service.delete_draft(int(delete_match.group(1)))
+        raise ReviewError("not_found", "No such route", 404)
+
+
+class ReviewServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port, service):
+        super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
+        self.service = service
+
+    def url(self):
+        return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])
+
+
+def serve_forever(server):
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Server stopped; the review session is unchanged.", file=sys.stderr)
+    finally:
+        server.server_close()

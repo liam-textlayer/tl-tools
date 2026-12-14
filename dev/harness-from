@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Start a new session of a coding harness that continues an earlier session
+from the current directory, by handing over its last messages and file paths.
+The harness name selects both the session format read and the program launched.
+Usage: harness-from <harness> <session-id-prefix> [-n N] [--print] [harness args...]
+Harnesses: claudes, claude (Claude Code sessions); pi, pi-write (pi sessions)."""
+
+import datetime
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+
+DEFAULT_MESSAGE_COUNT = 10
+MESSAGE_CHAR_LIMIT = 4000
+TOTAL_CHAR_LIMIT = 30000
+LISTING_LENGTH = 10
+PROMPT_PREVIEW_CHARS = 100
+
+
+def format_time(timestamp):
+    return datetime.datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
+
+
+def read_records(session_file):
+    """All JSON records of a session file, skipping unparseable lines."""
+    records = []
+    with open(session_file, encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+    return records
+
+
+def last_active_time(records, session_file):
+    """Timestamp of the last record, falling back to the file's modified time."""
+    for record in reversed(records):
+        if record.get("timestamp"):
+            parsed = datetime.datetime.fromisoformat(
+                record["timestamp"].replace("Z", "+00:00")
+            )
+            return parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+    return format_time(session_file.stat().st_mtime)
+
+
+def merge_assistant_replies(turns, assistant_name):
+    """(speaker, text) pairs in order; consecutive assistant replies are merged."""
+    messages = []
+    for speaker, text in turns:
+        if speaker == assistant_name and messages and messages[-1][0] == assistant_name:
+            messages[-1] = (speaker, messages[-1][1] + "\n\n" + text)
+        else:
+            messages.append((speaker, text))
+    return messages
+
+
+class ClaudeCodeFormat:
+    """Session files written by Claude Code under ~/.claude/projects."""
+
+    harness_label = "Claude Code"
+    assistant_name = "Claude"
+    projects_dir = Path.home() / ".claude" / "projects"
+
+    # User records starting with these are not typed by the human.
+    non_human_prefixes = (
+        "<task-notification",
+        "<command-",
+        "<local-command-",
+        "<system-reminder",
+        "[Request interrupted",
+        "Base directory for this skill",
+    )
+
+    def session_folder(self, working_directory):
+        """Folder Claude Code uses for sessions started in this directory."""
+        name = re.sub(r"[^A-Za-z0-9]", "-", str(working_directory))
+        return self.projects_dir / name
+
+    def session_files(self, folder):
+        return list(folder.glob("*.jsonl"))
+
+    def find_session(self, folder, prefix):
+        """The one session file whose ID starts with prefix, or None."""
+        if not prefix:
+            return None
+        matches = list(folder.glob(f"{prefix}*.jsonl"))
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def session_id(self, session_file):
+        return session_file.stem
+
+    def record_text(self, record):
+        """Human-readable text of a user or assistant record, or empty string."""
+        if record.get("isSidechain") or record.get("isMeta"):
+            return ""
+        content = record.get("message", {}).get("content", "")
+        if isinstance(content, str):
+            parts = [content]
+        else:
+            parts = [b.get("text", "") for b in content if b.get("type") == "text"]
+        text = "\n".join(parts).strip()
+        if record["type"] == "user" and text.startswith(self.non_human_prefixes):
+            return ""
+        return text
+
+    def conversation_messages(self, records):
+        turns = []
+        for record in records:
+            if record.get("type") not in ("user", "assistant"):
+                continue
+            text = self.record_text(record)
+            if not text:
+                continue
+            speaker = "User" if record["type"] == "user" else self.assistant_name
+            turns.append((speaker, text))
+        return merge_assistant_replies(turns, self.assistant_name)
+
+    def companion_description(self, session_file):
+        """Description of the session's companion directory; says so when absent."""
+        companion = session_file.with_suffix("")
+        if not companion.is_dir():
+            return "This session has no companion directory."
+        subagents = len(list((companion / "subagents").glob("*.jsonl")))
+        tool_results = len(list((companion / "tool-results").glob("*")))
+        return (
+            f"Companion directory: {companion}\n"
+            f"It holds `subagents/` ({subagents} subagent transcripts, one agent-<id>.jsonl "
+            f"plus a .meta.json each) and `tool-results/` ({tool_results} files of large "
+            "tool output saved outside the transcript)."
+        )
+
+    def search_tips(self, path):
+        return f"""The full transcript is {path}. It has one JSON object per line. Conversation
+lines have `type` "user" or "assistant", with text in `message.content`
+(a string, or a list of blocks such as text, thinking, tool_use, tool_result).
+Each line also has a `timestamp`. Other line types are bookkeeping.
+
+List the messages typed by the human:
+  jq -r 'select(.type=="user" and (.message.content|type)=="string") | "\\(.timestamp) \\(.message.content[:200])"' {path}
+
+Find the assistant replies mentioning a word:
+  jq -r 'select(.type=="assistant") | .message.content[]? | select(.type=="text") | .text' {path} | grep -n -i 'WORD'
+
+Find a word anywhere, with the line number for jq follow-ups:
+  grep -n -i 'WORD' {path} | cut -c1-300"""
+
+
+class PiFormat:
+    """Session files written by pi under ~/.pi/agent/sessions."""
+
+    harness_label = "pi"
+    assistant_name = "Assistant"
+    sessions_dir = Path.home() / ".pi" / "agent" / "sessions"
+    conversation_roles = ("user", "assistant")
+
+    def session_folder(self, working_directory):
+        """Folder pi uses for sessions started in this directory."""
+        name = re.sub(r"[/\\:]", "-", str(working_directory).removeprefix("/"))
+        return self.sessions_dir / f"--{name}--"
+
+    def session_files(self, folder):
+        return list(folder.glob("*.jsonl"))
+
+    def find_session(self, folder, prefix):
+        """The one session file whose ID starts with prefix, or None."""
+        if not prefix:
+            return None
+        matches = list(folder.glob(f"*_{prefix}*.jsonl"))
+        if len(matches) == 1:
+            return matches[0]
+        return None
+
+    def session_id(self, session_file):
+        return session_file.stem.split("_", 1)[-1]
+
+    def message_text(self, message):
+        """Text of the text blocks of a message, or empty string."""
+        content = message.get("content", "")
+        if isinstance(content, str):
+            parts = [content]
+        else:
+            parts = [b.get("text", "") for b in content if b.get("type") == "text"]
+        return "\n".join(parts).strip()
+
+    def conversation_messages(self, records):
+        turns = []
+        for record in records:
+            if record.get("type") != "message":
+                continue
+            message = record.get("message", {})
+            role = message.get("role")
+            if role not in self.conversation_roles:
+                continue
+            text = self.message_text(message)
+            if not text:
+                continue
+            speaker = "User" if role == "user" else self.assistant_name
+            turns.append((speaker, text))
+        return merge_assistant_replies(turns, self.assistant_name)
+
+    def companion_description(self, session_file):
+        return ""
+
+    def search_tips(self, path):
+        return f"""The full transcript is {path}. It has one JSON object per line. Conversation
+lines have `type` "message" and `message.role` "user" or "assistant", with text
+in `message.content` (a string, or a list of blocks such as text, thinking,
+toolCall). Each line also has a `timestamp`. Other line types and roles
+(toolResult, bashExecution, model_change, ...) are bookkeeping.
+
+List the messages typed by the human:
+  jq -r 'select(.type=="message" and .message.role=="user") | "\\(.timestamp) \\((.message.content | if type=="string" then . else ([.[] | select(.type=="text") | .text] | join(" ")) end)[:200])"' {path}
+
+Find the assistant replies mentioning a word:
+  jq -r 'select(.type=="message" and .message.role=="assistant") | .message.content[]? | select(.type=="text") | .text' {path} | grep -n -i 'WORD'
+
+Find a word anywhere, with the line number for jq follow-ups:
+  grep -n -i 'WORD' {path} | cut -c1-300"""
+
+
+SESSION_FORMATS = {
+    "claudes": ClaudeCodeFormat(),
+    "claude": ClaudeCodeFormat(),
+    "pi": PiFormat(),
+    "pi-write": PiFormat(),
+}
+
+
+def first_user_line(session_format, session_file):
+    """First line of the first message the human typed in a session."""
+    records = read_records(session_file)
+    for speaker, text in session_format.conversation_messages(records):
+        if speaker == "User":
+            return text.splitlines()[0][:PROMPT_PREVIEW_CHARS]
+    return "(no user message)"
+
+
+def list_sessions(session_format, folder):
+    """Print the most recent sessions in a folder."""
+    files = sorted(
+        session_format.session_files(folder),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not files:
+        print(f"No sessions found in {folder}", file=sys.stderr)
+        return
+    print(f"Recent sessions in {folder}:", file=sys.stderr)
+    for session_file in files[:LISTING_LENGTH]:
+        print(
+            f"  {session_format.session_id(session_file)}  "
+            f"{format_time(session_file.stat().st_mtime)}  "
+            f"{first_user_line(session_format, session_file)}",
+            file=sys.stderr,
+        )
+
+
+def truncate(text, limit):
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n[... truncated, {len(text) - limit} more characters]"
+
+
+def render_messages(messages):
+    """Newest messages that fit the total cap, rendered oldest first."""
+    blocks = []
+    used = 0
+    for speaker, text in reversed(messages):
+        block = f"### {speaker}\n{truncate(text, MESSAGE_CHAR_LIMIT)}"
+        if used + len(block) > TOTAL_CHAR_LIMIT and blocks:
+            blocks.append("[earlier messages omitted to fit the size limit]")
+            break
+        blocks.append(block)
+        used += len(block)
+    return "\n\n".join(reversed(blocks))
+
+
+def build_handover(session_format, session_file, records, messages):
+    path = session_file
+    companion_text = session_format.companion_description(session_file)
+    companion_section = f"{companion_text}\n\n" if companion_text else ""
+    return f"""I am continuing an earlier {session_format.harness_label} session in this directory.
+
+Session ID: {session_format.session_id(session_file)}
+Transcript file: {path}
+Last active: {last_active_time(records, session_file)}
+
+## Last {len(messages)} messages of that session (oldest first)
+
+{render_messages(messages)}
+
+## Searching further back
+
+{session_format.search_tips(path)}
+
+{companion_section}The transcript can be very large. For any broad search, use a subagent rather
+than reading the whole file yourself.
+
+Reply in one line confirming you have the context, then wait for my direction."""
+
+
+def parse_arguments(argv):
+    """Split argv into (session prefix, count, print-only flag, passthrough args)."""
+    prefix = None
+    count = DEFAULT_MESSAGE_COUNT
+    print_only = False
+    passthrough = []
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
+        if argument == "-n" and index + 1 < len(argv):
+            count = int(argv[index + 1])
+            index += 2
+            continue
+        if argument == "--print":
+            print_only = True
+        elif prefix is None and not argument.startswith("-"):
+            prefix = argument
+        else:
+            passthrough.append(argument)
+        index += 1
+    return prefix, count, print_only, passthrough
+
+
+def main():
+    harness = sys.argv[1] if len(sys.argv) > 1 else None
+    session_format = SESSION_FORMATS.get(harness)
+    if session_format is None:
+        known = ", ".join(SESSION_FORMATS)
+        if harness is None:
+            print(f"No harness given. Known harnesses: {known}", file=sys.stderr)
+        else:
+            print(f"Unknown harness '{harness}'. Known harnesses: {known}", file=sys.stderr)
+        sys.exit(1)
+    prefix, count, print_only, passthrough = parse_arguments(sys.argv[2:])
+    folder = session_format.session_folder(Path.cwd())
+    session_file = session_format.find_session(folder, prefix) if folder.is_dir() else None
+    if session_file is None:
+        if prefix:
+            print(f"No single session matches '{prefix}'.", file=sys.stderr)
+        if folder.is_dir():
+            list_sessions(session_format, folder)
+        else:
+            print(f"No session folder at {folder}", file=sys.stderr)
+        sys.exit(1)
+    records = read_records(session_file)
+    messages = session_format.conversation_messages(records)[-count:]
+    handover = build_handover(session_format, session_file, records, messages)
+    if print_only:
+        print(handover)
+        return
+    os.execvp(harness, [harness, handover, *passthrough])
+
+
+if __name__ == "__main__":
+    main()

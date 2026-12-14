@@ -1,0 +1,656 @@
+/* Review browser: shows the rendered Markdown with comment threads, and the source with live word
+   changes on demand.
+   Drafts stay on the server until Send; polling never replaces what the person is typing or selecting. */
+(function () {
+  "use strict";
+
+  var POLL_MILLISECONDS = 1200;
+  var QUOTE_PREVIEW_CHARS = 240;
+
+  var state = {
+    data: null,
+    token: null,
+    selection: null,
+    composing: false,
+    showChanges: false,
+    showRemoved: true,
+    showResolved: false,
+    texts: {},
+    pointerDown: false,
+    waiting: null,
+    focusedThread: null,
+  };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var docEl = $("doc");
+  var threadsEl = $("threads");
+  var resolvedPanelEl = $("resolved-panel");
+  var resolvedListEl = $("resolved-list");
+  var commentButton = $("comment-button");
+
+  function el(tag, props) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (key) {
+      var value = props[key];
+      if (key === "class") {
+        node.className = value;
+      } else if (key === "text") {
+        node.textContent = value;
+      } else if (key.indexOf("on") === 0) {
+        node.addEventListener(key.slice(2), value);
+      } else {
+        node.setAttribute(key, value);
+      }
+    });
+    for (var index = 2; index < arguments.length; index++) {
+      if (arguments[index] !== null && arguments[index] !== undefined) {
+        node.append(arguments[index]);
+      }
+    }
+    return node;
+  }
+
+  function showBanner(message, isError) {
+    var banner = $("banner");
+    banner.hidden = !message;
+    banner.textContent = message || "";
+    banner.className = isError ? "error" : "";
+  }
+
+  /* ---- server calls ------------------------------------------------------------ */
+
+  function post(path, body) {
+    return fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    })
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        if (!payload.ok) {
+          throw new Error(payload.error.message);
+        }
+        return payload;
+      });
+  }
+
+  function act(path, body, after) {
+    return post(path, body)
+      .then(function (payload) {
+        showBanner("");
+        if (after) {
+          after(payload);
+        }
+        return refresh(true);
+      })
+      .catch(function (error) {
+        showBanner(error.message, true);
+        return refresh(true);
+      });
+  }
+
+  function refresh(force) {
+    var query = force || !state.token ? "" : "?since=" + encodeURIComponent(state.token);
+    return fetch("/api/state" + query)
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        if (!payload.ok) {
+          throw new Error(payload.error.message);
+        }
+        if (state.data && state.data.connectionLost) {
+          showBanner("");
+          state.data.connectionLost = false;
+          state.token = null;
+          return;
+        }
+        if (payload.unchanged) {
+          return;
+        }
+        state.token = payload.token;
+        if (state.pointerDown) {
+          state.waiting = payload;
+        } else {
+          apply(payload);
+        }
+      })
+      .catch(function (error) {
+        showBanner("Cannot reach the review server: " + error.message, true);
+        if (state.data) {
+          state.data.connectionLost = true;
+        }
+      });
+  }
+
+  function poll() {
+    refresh(false).then(function () { setTimeout(poll, POLL_MILLISECONDS); });
+  }
+
+  /* ---- offsets between the page and the file ----------------------------------- */
+
+  function markerSpans() {
+    return Array.prototype.slice.call(docEl.querySelectorAll("[data-start],[data-at]"));
+  }
+
+  function spanStart(span) {
+    return span.dataset.at !== undefined ? Number(span.dataset.at) : Number(span.dataset.start);
+  }
+
+  function spanEnd(span) {
+    return span.dataset.at !== undefined ? Number(span.dataset.at) : Number(span.dataset.start) + span.textContent.length;
+  }
+
+  function pointToOffset(node, offset, isEnd) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      var span = node.parentElement && node.parentElement.closest("[data-start],[data-at]");
+      if (!span || !docEl.contains(span)) {
+        return null;
+      }
+      return span.dataset.at !== undefined ? Number(span.dataset.at) : Number(span.dataset.start) + offset;
+    }
+    var spans = markerSpans();
+    var range = document.createRange();
+    for (var index = 0; index < spans.length; index++) {
+      range.selectNodeContents(spans[index]);
+      var where = range.comparePoint(node, offset);
+      if (where < 0) {
+        return isEnd && index > 0 ? spanEnd(spans[index - 1]) : spanStart(spans[index]);
+      }
+      if (where === 0) {
+        return offset === 0 ? spanStart(spans[index]) : spanEnd(spans[index]);
+      }
+    }
+    return spans.length ? spanEnd(spans[spans.length - 1]) : null;
+  }
+
+  function offsetToPoint(offset) {
+    var spans = markerSpans().filter(function (span) { return span.dataset.start !== undefined; });
+    for (var index = 0; index < spans.length; index++) {
+      if (offset >= spanStart(spans[index]) && offset <= spanEnd(spans[index])) {
+        return { node: spans[index].firstChild, offset: offset - spanStart(spans[index]) };
+      }
+    }
+    return null;
+  }
+
+  function fileContent() {
+    return state.data && state.data.file.ok ? state.data.file.content : "";
+  }
+
+  function readDocumentSelection() {
+    var selection = window.getSelection();
+    if (!selection.rangeCount) {
+      return null;
+    }
+    var range = selection.getRangeAt(0);
+    if (selection.isCollapsed || !docEl.contains(range.startContainer) || !docEl.contains(range.endContainer)) {
+      return null;
+    }
+    var start = pointToOffset(range.startContainer, range.startOffset);
+    var end = pointToOffset(range.endContainer, range.endOffset, true);
+    var content = fileContent();
+    if (start === null || end === null || start >= end || !content.slice(start, end).trim()) {
+      return null;
+    }
+    return { start: start, end: end, quote: content.slice(start, end), rect: range.getBoundingClientRect() };
+  }
+
+  function onSelectionChange() {
+    var selection = window.getSelection();
+    var captured = readDocumentSelection();
+    if (captured) {
+      state.selection = { start: captured.start, end: captured.end, quote: captured.quote };
+    } else if (!state.composing && selection.isCollapsed && selection.anchorNode && docEl.contains(selection.anchorNode)) {
+      state.selection = null;
+    }
+    placeCommentButton(captured);
+  }
+
+  function placeCommentButton(captured) {
+    var visible = !!captured && !state.composing && state.data && state.data.session.state === "active";
+    commentButton.hidden = !visible;
+    if (visible) {
+      var left = Math.min(Math.max(8, captured.rect.right), window.innerWidth - 100);
+      var top = Math.min(captured.rect.bottom + 6, window.innerHeight - 44);
+      commentButton.style.left = left + "px";
+      commentButton.style.top = Math.max(8, top) + "px";
+    }
+  }
+
+  /* ---- rendering ---------------------------------------------------------------- */
+
+  function threadMarks(threads) {
+    var marks = [];
+    threads.forEach(function (thread) {
+      var position = thread.position;
+      if (position.state !== "current" || (thread.status === "resolved" && !state.showResolved)) {
+        return;
+      }
+      var cls = "thread";
+      cls += thread.status === "resolved" ? " resolved" : "";
+      cls += thread.pending ? " pending" : "";
+      cls += thread.id === state.focusedThread ? " focused" : "";
+      marks.push({ start: position.start, end: position.end, cls: cls, thread: thread.id });
+    });
+    if (state.composing && state.selection) {
+      marks.push({ start: state.selection.start, end: state.selection.end, cls: "selection" });
+    }
+    return marks;
+  }
+
+  function textSpan(piece, content) {
+    var classes = piece.marks.map(function (mark) { return mark.cls; }).join(" ");
+    var ids = piece.marks.filter(function (mark) { return mark.thread; }).map(function (mark) { return mark.thread; });
+    var span = el("span", { class: classes, "data-start": String(piece.start) });
+    span.textContent = content.slice(piece.start, piece.end);
+    if (ids.length) {
+      span.setAttribute("data-threads", ids.join(" "));
+    }
+    return span;
+  }
+
+  function appendRun(parent, run, context) {
+    var range = { start: run.start, end: run.start + run.text.length };
+    Segments.buildPieces(range, context.marks, []).forEach(function (piece) {
+      parent.append(textSpan(piece, context.content));
+    });
+  }
+
+  function appendInline(parent, nodes, context) {
+    nodes.forEach(function (node) {
+      if (node.type === "text") {
+        appendRun(parent, node, context);
+        return;
+      }
+      var tag = { code: "code", em: "em", strong: "strong", link: "span" }[node.type];
+      var props = node.type === "link" ? { class: node.image ? "link image" : "link", title: node.href } : {};
+      var wrapper = el(tag, props);
+      appendInline(wrapper, node.children, context);
+      parent.append(wrapper);
+    });
+  }
+
+  function appendBlocks(parent, blocks, context) {
+    blocks.forEach(function (block) {
+      if (block.type === "heading") {
+        var heading = el("h" + block.level);
+        appendInline(heading, block.children, context);
+        parent.append(heading);
+      } else if (block.type === "paragraph") {
+        var paragraph = el("p");
+        appendInline(paragraph, block.children, context);
+        parent.append(paragraph);
+      } else if (block.type === "quote") {
+        var quote = el("blockquote");
+        appendBlocks(quote, block.blocks, context);
+        parent.append(quote);
+      } else if (block.type === "list") {
+        var list = el(block.ordered ? "ol" : "ul");
+        block.items.forEach(function (item) {
+          var entry = el("li");
+          appendBlocks(entry, item.blocks, context);
+          list.append(entry);
+        });
+        parent.append(list);
+      } else if (block.type === "code") {
+        var pre = el("pre");
+        block.lines.forEach(function (line) {
+          var row = el("div", { class: "code-line" });
+          appendRun(row, { start: line.start, text: line.text }, context);
+          pre.append(row);
+        });
+        parent.append(pre);
+      } else {
+        parent.append(el("hr"));
+      }
+    });
+  }
+
+  function renderDocument(data) {
+    docEl.replaceChildren();
+    docEl.className = state.showChanges ? "source" : "rendered";
+    docEl.setAttribute("aria-label", state.showChanges ? "Document (Markdown source with changes)" : "Document");
+    if (!data.file.ok) {
+      docEl.append(el("p", { class: "file-error", text: "The file cannot be read right now: " + data.file.error.message }));
+      return;
+    }
+    if (!state.showChanges) {
+      var context = { content: data.file.content, marks: threadMarks(data.threads) };
+      var fragment = document.createDocumentFragment();
+      appendBlocks(fragment, Markdown.parse(context.content), context);
+      docEl.append(fragment);
+      return;
+    }
+    var content = data.file.content;
+    var lines = Segments.splitLines(content);
+    var kinds = Markdown.lineKinds(lines.map(function (line) { return line.text; }));
+    var changes = Segments.changesFromSegments(data.diff ? data.diff.segments : []);
+    var lastEnd = lines[lines.length - 1].end;
+    var removed = state.showRemoved
+      ? changes.removed.map(function (item) { return { at: Math.min(item.at, lastEnd), text: item.text }; })
+      : [];
+    var marks = changes.added.map(function (range) { return { start: range.start, end: range.end, cls: "added" }; });
+    marks = marks.concat(threadMarks(data.threads));
+    var sourceFragment = document.createDocumentFragment();
+    lines.forEach(function (line, index) {
+      var row = el("div", { class: "line " + kinds[index], "data-line": String(index + 1) });
+      Segments.buildPieces(line, marks, removed).forEach(function (piece) {
+        if (piece.type === "removed") {
+          row.append(el("del", { class: "removed", "data-at": String(piece.at), text: piece.text }));
+          return;
+        }
+        row.append(textSpan(piece, content));
+      });
+      sourceFragment.append(row);
+    });
+    docEl.append(sourceFragment);
+  }
+
+  function describePosition(thread) {
+    var position = thread.position;
+    if (position.state === "current" && !state.showChanges) {
+      return "";
+    }
+    if (position.state === "outdated") {
+      return "outdated (" + position.reason + ") — was lines " + position.original.start_line + "–" + position.original.end_line;
+    }
+    if (position.state === "unknown") {
+      return "position unknown";
+    }
+    var label = "lines " + position.start_line + "–" + position.end_line;
+    return position.moved ? label + " (moved)" : label;
+  }
+
+  function textArea(key, placeholder, submit) {
+    var area = el("textarea", { rows: "3", placeholder: placeholder, "data-key": key, "aria-label": placeholder });
+    area.value = state.texts[key] || "";
+    area.addEventListener("input", function () { state.texts[key] = area.value; });
+    area.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" && event.ctrlKey) {
+        event.preventDefault();
+        submit();
+      }
+    });
+    return area;
+  }
+
+  function renderMessage(message) {
+    var meta = el("div", { class: "meta" }, el("strong", { text: message.author === "agent" ? "Agent" : "You" }));
+    if (message.state === "draft") {
+      meta.append(el("span", { class: "badge draft", text: "Draft · only you can see this" }));
+      meta.append(
+        el("button", {
+          type: "button",
+          class: "link",
+          text: "Delete",
+          onclick: function () { act("/api/messages/" + message.id + "/delete"); },
+        })
+      );
+    }
+    return el("div", { class: "message " + message.author }, meta, el("p", { class: "body", text: message.body }));
+  }
+
+  function renderThread(thread, active) {
+    var badges = el("div", { class: "meta" }, el("span", { text: "#" + thread.id + (describePosition(thread) ? " · " + describePosition(thread) : "") }));
+    if (thread.pending) {
+      badges.append(el("span", { class: "badge pending", text: "Waiting for agent" }));
+    }
+    if (thread.status === "resolved") {
+      badges.append(el("span", { class: "badge", text: "Resolved" }));
+    }
+    var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
+    var card = el(
+      "article",
+      { class: "thread-card" + (thread.id === state.focusedThread ? " focused" : ""), "data-thread": String(thread.id) },
+      badges,
+      el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } })
+    );
+    thread.messages.forEach(function (message) { card.append(renderMessage(message)); });
+    if (active) {
+      var key = "reply:" + thread.id;
+      var area;
+      var submitReply = function () {
+        if (!area.value.trim()) {
+          return;
+        }
+        act("/api/threads/" + thread.id + "/messages", { body: area.value }, function () { delete state.texts[key]; });
+      };
+      area = textArea(key, "Reply", submitReply);
+      card.append(
+        area,
+        el(
+          "div",
+          { class: "row" },
+          el("button", {
+            type: "button",
+            text: "Add reply draft",
+            onclick: submitReply,
+          }),
+          el("button", {
+            type: "button",
+            text: thread.status === "resolved" ? "Reopen" : "Resolve",
+            onclick: function () { act("/api/threads/" + thread.id + (thread.status === "resolved" ? "/reopen" : "/resolve")); },
+          })
+        )
+      );
+    }
+    return card;
+  }
+
+  function renderComposer() {
+    var selection = state.selection;
+    var preview = selection.quote.length > QUOTE_PREVIEW_CHARS ? selection.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : selection.quote;
+    var area;
+    var submitComment = function () {
+      if (!area.value.trim()) {
+        return;
+      }
+      var body = { start: selection.start, end: selection.end, quote: selection.quote, body: area.value };
+      act("/api/threads", body, function () {
+        delete state.texts["new"];
+        state.composing = false;
+        state.selection = null;
+        window.getSelection().removeAllRanges();
+      });
+    };
+    area = textArea("new", "Comment", submitComment);
+    return el(
+      "article",
+      { class: "thread-card composer" },
+      el("div", { class: "meta", text: "New comment on selection" }),
+      el("blockquote", { text: preview }),
+      area,
+      el(
+        "div",
+        { class: "row" },
+        el("button", {
+          type: "button",
+          class: "primary",
+          text: "Add draft",
+          onclick: submitComment,
+        }),
+        el("button", {
+          type: "button",
+          text: "Cancel",
+          onclick: function () {
+            state.composing = false;
+            delete state.texts["new"];
+            renderAll();
+          },
+        })
+      )
+    );
+  }
+
+  function renderThreads(data) {
+    threadsEl.replaceChildren();
+    var active = data.session.state === "active";
+    if (state.composing && state.selection && active) {
+      threadsEl.append(renderComposer());
+    }
+    var split = Segments.splitThreads(data.threads);
+    var open = split.open;
+    var resolved = split.resolved;
+    open.forEach(function (thread) { threadsEl.append(renderThread(thread, active)); });
+    if (!open.length && !state.composing) {
+      threadsEl.append(el("p", { class: "empty", text: "Select text in the document to start a comment." }));
+    }
+    resolvedListEl.replaceChildren();
+    resolved.forEach(function (thread) { resolvedListEl.append(renderThread(thread, active)); });
+    if (!resolved.length) {
+      resolvedListEl.append(el("p", { class: "empty", text: "No resolved threads." }));
+    }
+    resolvedPanelEl.hidden = !state.showResolved;
+    var toggle = $("resolved-toggle");
+    toggle.textContent = "☰ " + resolved.length;
+    toggle.setAttribute("aria-expanded", String(state.showResolved));
+  }
+
+  function renderBar(data) {
+    var active = data.session.state === "active";
+    $("show-changes").setAttribute("aria-pressed", String(state.showChanges));
+    $("removed-option").hidden = !state.showChanges;
+    $("file-name").textContent = data.session.file;
+    var badge = $("session-state");
+    badge.textContent = active ? "Active" : "Stopped";
+    badge.className = "badge " + (active ? "ok" : "stopped");
+    var base = data.base;
+    var summary = "Accepted v" + base.version_id + " (" + base.kind + ")";
+    if (state.showChanges && data.diff) {
+      summary += " → live: +" + data.diff.added_words + " / −" + data.diff.removed_words + " words";
+    }
+    $("diff-summary").textContent = summary;
+    var send = $("send");
+    send.textContent = data.draft_count ? "Send (" + data.draft_count + ")" : "Send";
+    send.disabled = !active || !data.draft_count;
+    $("commit").disabled = !active || !data.file.ok;
+    $("stop").disabled = !active;
+    if (!active) {
+      showBanner("This review is stopped. Restart the server with --resume to accept changes again.", false);
+    }
+  }
+
+  function renderAll() {
+    var data = state.data;
+    var focus = document.activeElement;
+    var focusKey = focus && focus.dataset ? focus.dataset.key : null;
+    var caret = focusKey ? [focus.selectionStart, focus.selectionEnd] : null;
+    var documentScroll = docEl.scrollTop;
+    var threadScroll = threadsEl.scrollTop;
+    var resolvedScroll = resolvedListEl.scrollTop;
+    var selection = state.selection;
+
+    renderBar(data);
+    renderDocument(data);
+    renderThreads(data);
+
+    docEl.scrollTop = documentScroll;
+    threadsEl.scrollTop = threadScroll;
+    resolvedListEl.scrollTop = resolvedScroll;
+    if (focusKey) {
+      var restored = document.querySelector('[data-key="' + focusKey.replace(/"/g, "") + '"]');
+      if (restored) {
+        restored.focus({ preventScroll: true });
+        restored.setSelectionRange(caret[0], caret[1]);
+      }
+    } else if (selection && !state.composing) {
+      restoreSelection(selection);
+    }
+  }
+
+  function restoreSelection(selection) {
+    var from = offsetToPoint(selection.start);
+    var to = offsetToPoint(selection.end);
+    var current = window.getSelection();
+    if (!from || !to || current.isCollapsed === false) {
+      return;
+    }
+    var range = document.createRange();
+    range.setStart(from.node, from.offset);
+    range.setEnd(to.node, to.offset);
+    current.removeAllRanges();
+    current.addRange(range);
+  }
+
+  function apply(data) {
+    state.waiting = null;
+    state.data = data;
+    renderAll();
+  }
+
+  function showInDocument(thread) {
+    state.focusedThread = thread.id;
+    renderAll();
+    var target = docEl.querySelector('[data-threads~="' + thread.id + '"]');
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+    }
+  }
+
+  /* ---- events ------------------------------------------------------------------- */
+
+  document.addEventListener("selectionchange", onSelectionChange);
+  document.addEventListener("mousedown", function () { state.pointerDown = true; });
+  document.addEventListener("mouseup", function () {
+    state.pointerDown = false;
+    if (state.waiting) {
+      apply(state.waiting);
+    }
+  });
+
+  commentButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
+  commentButton.addEventListener("click", function () {
+    if (!state.selection) {
+      return;
+    }
+    state.composing = true;
+    commentButton.hidden = true;
+    renderAll();
+    var area = threadsEl.querySelector('[data-key="new"]');
+    if (area) {
+      area.focus();
+    }
+  });
+
+  docEl.addEventListener("click", function (event) {
+    var span = event.target.closest && event.target.closest("[data-threads]");
+    if (!span || !window.getSelection().isCollapsed) {
+      return;
+    }
+    state.focusedThread = Number(span.dataset.threads.split(" ")[0]);
+    renderAll();
+    var card = document.querySelector('[data-thread="' + state.focusedThread + '"]');
+    if (card) {
+      card.scrollIntoView({ block: "nearest" });
+    }
+  });
+
+  $("send").addEventListener("click", function () { act("/api/send"); });
+  $("commit").addEventListener("click", function () {
+    if (state.data && state.data.file.ok) {
+      act("/api/commit", { sha: state.data.file.sha });
+    }
+  });
+  $("stop").addEventListener("click", function () {
+    if (window.confirm("Stop the review? The agent is told the review is over and no more changes are accepted.")) {
+      act("/api/stop");
+    }
+  });
+  $("show-changes").addEventListener("click", function () {
+    state.showChanges = !state.showChanges;
+    renderAll();
+  });
+  $("show-removed").addEventListener("change", function (event) {
+    state.showRemoved = event.target.checked;
+    renderAll();
+  });
+  $("resolved-toggle").addEventListener("click", function () {
+    state.showResolved = !state.showResolved;
+    renderAll();
+  });
+  $("resolved-close").addEventListener("click", function () {
+    state.showResolved = false;
+    renderAll();
+  });
+
+  poll();
+})();

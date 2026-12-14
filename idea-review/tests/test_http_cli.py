@@ -1,0 +1,233 @@
+"""The HTTP server and the command line, exercised for real."""
+
+import http.client
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+from idea_review.files import read_review_file
+from idea_review.store import ReviewStore
+
+from .support import ReviewTestCase
+
+
+class HttpTests(ReviewTestCase):
+    def setUp(self):
+        super().setUp()
+        self.server = self.start_server()
+        self.port = self.server.server_address[1]
+
+    def request(self, method, path, body=None, headers=None, host=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        merged = {"Host": host or "127.0.0.1:%d" % self.port}
+        merged.update(headers or {})
+        raw = None
+        if body is not None:
+            raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+            merged.setdefault("Content-Type", "application/json")
+        connection.request(method, path, body=raw, headers=merged)
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, response.getheaders(), data
+
+    def post(self, path, body):
+        origin = {"Origin": "http://127.0.0.1:%d" % self.port}
+        status, _, data = self.request("POST", path, body, origin)
+        return status, json.loads(data)
+
+    def test_static_pages_and_headers(self):
+        for path in ("/", "/app.js", "/markdown.js", "/segments.js", "/style.css"):
+            status, headers, data = self.request("GET", path)
+            self.assertEqual(status, 200, path)
+            self.assertTrue(data)
+        names = {name.lower() for name, _ in headers}
+        self.assertIn("content-security-policy", names)
+        self.assertNotIn("access-control-allow-origin", names)
+        self.assertEqual(self.request("GET", "/../store.py")[0], 404)
+        self.assertEqual(self.request("GET", "/api/nothing")[0], 404)
+
+    def test_page_offers_show_changes_and_rendered_document(self):
+        _, _, page = self.request("GET", "/")
+        self.assertIn(b'id="show-changes"', page)
+        self.assertIn(b"/markdown.js", page)
+
+    def test_browser_selection_after_astral_characters_keeps_exact_quote(self):
+        self.write_file("# \U0001F600 Title\n\nWord \U0001F600 **bold** tail.\n")
+        text = self.read_file_text().decode("utf-8")
+        units = text.encode("utf-16-le")
+        start = len(text[: text.index("bold")].encode("utf-16-le")) // 2
+        self.assertEqual(units[2 * start : 2 * (start + 4)].decode("utf-16-le"), "bold")
+        status, payload = self.post("/api/threads", {"start": start, "end": start + 4, "quote": "bold", "body": "why?"})
+        self.assertEqual((status, payload["ok"]), (200, True))
+        state = json.loads(self.request("GET", "/api/state")[2])
+        thread = state["threads"][0]
+        self.assertEqual(thread["quote"], "bold")
+        self.assertEqual((thread["position"]["start"], thread["position"]["end"]), (start, start + 4))
+
+    def test_host_and_origin_restrictions(self):
+        self.assertEqual(self.request("GET", "/api/state", host="evil.example:%d" % self.port)[0], 403)
+        self.assertEqual(self.request("POST", "/api/send", {}, {})[0], 403)
+        self.assertEqual(self.request("POST", "/api/send", {}, {"Origin": "http://evil.example"})[0], 403)
+        bad_site = {"Origin": "http://127.0.0.1:%d" % self.port, "Sec-Fetch-Site": "cross-site"}
+        self.assertEqual(self.request("POST", "/api/send", {}, bad_site)[0], 403)
+        self.assertEqual(self.request("PUT", "/api/send", {}, {})[0], 405)
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+
+    def test_body_validation(self):
+        origin = {"Origin": "http://127.0.0.1:%d" % self.port}
+        status, _, _ = self.request("POST", "/api/send", b"{}", dict(origin, **{"Content-Type": "text/plain"}))
+        self.assertEqual(status, 415)
+        self.assertEqual(self.request("POST", "/api/send", b"{not json", origin)[0], 400)
+        self.assertEqual(self.post("/api/threads", {"start": 0})[0], 400)
+        self.assertEqual(self.post("/api/threads", {"start": True, "end": 1, "quote": "x", "body": "y"})[0], 400)
+        self.assertEqual(self.post("/api/send", {"extra": 1})[0], 400)
+        big = {"Origin": origin["Origin"], "Content-Type": "application/json", "Content-Length": "999999999"}
+        self.assertEqual(self.request("POST", "/api/send", b"", big)[0], 413)
+
+    def test_full_review_round_trip_and_stop(self):
+        status, payload = self.post("/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
+        self.assertEqual(status, 200)
+        _, _, data = self.request("GET", "/api/state")
+        state = json.loads(data)
+        self.assertEqual(state["draft_count"], 1)
+        self.assertEqual(state["threads"][0]["position"]["start"], 0)
+        self.assertEqual(self.cli("list")[1]["threads"], [])
+        self.assertEqual(self.post("/api/send", {})[0], 200)
+        self.assertEqual(len(self.cli("list")[1]["threads"]), 1)
+        self.assertEqual(self.post("/api/send", {})[0], 409)
+        self.assertEqual(self.post("/api/threads/1/resolve", {})[0], 200)
+        self.assertEqual(self.post("/api/threads/1/reopen", {})[0], 200)
+        _, _, data = self.request("GET", "/api/state?since=" + state["token"])
+        self.assertTrue(json.loads(data)["token"] != state["token"])
+        self.assertEqual(self.post("/api/commit", {"sha": "bad"})[0], 409)
+        sha = json.loads(self.request("GET", "/api/state")[2])["file"]["sha"]
+        self.assertEqual(self.post("/api/commit", {"sha": sha})[0], 200)
+        self.assertEqual(self.post("/api/stop", {})[0], 200)
+        status, payload = self.post("/api/threads/1/messages", {"body": "late"})
+        self.assertEqual((status, payload["error"]["code"]), (409, "session_stopped"))
+        self.assertEqual(self.post("/api/send", {})[1]["error"]["code"], "session_stopped")
+        unchanged = json.loads(self.request("GET", "/api/state?since=" + json.loads(self.request("GET", "/api/state")[2])["token"])[2])
+        self.assertTrue(unchanged["unchanged"])
+
+
+class CliTests(ReviewTestCase):
+    def test_commands_end_to_end(self):
+        code, result = self.cli("new", "doc.md", "3", "3", "Please check")
+        self.assertEqual((code, result["thread_id"]), (0, 1))
+        code, result = self.cli("list", "--status", "open")
+        self.assertEqual(self.cli("list")[1]["threads"], [])
+        self.assertEqual(result["threads"][0]["created_by"], "agent")
+        code, result = self.cli("show", "1")
+        self.assertEqual(result["thread"]["quote"], "First paragraph here.")
+        self.assertEqual(self.cli("reply", "1", "Answer")[0], 0)
+        code, result = self.cli("show", "99")
+        self.assertEqual((code, result["error"]["code"]), (1, "not_found"))
+        self.assertEqual(self.cli("new", "doc.md", "9", "9", "x")[1]["error"]["code"], "bad_lines")
+        self.assertEqual(self.cli("new", "../x.md", "1", "1", "x")[1]["error"]["code"], "outside_root")
+        code, result = self.cli("wait", "--timeout", "0.3")
+        self.assertEqual((code, result["status"], result["file"]), (3, "timeout", "doc.md"))
+        code, result = self.cli("list", "--status", "bogus")
+        self.assertEqual(code, 2)
+
+    def test_file_option_is_required_and_needs_an_existing_review(self):
+        launcher = self.cli_launcher()
+        completed = subprocess.run(
+            [sys.executable, "-I", launcher, "list", "--root", self.root], capture_output=True, text=True
+        )
+        self.assertEqual(completed.returncode, 2)
+        self.write_file_named("fresh.md", "# Fresh\n")
+        code, result = self.cli_for("fresh.md", "list")
+        self.assertEqual((code, result["error"]["code"]), (1, "no_session"))
+        self.assertIn("fresh.md", result["error"]["message"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".idea-review", "fresh.md.db")))
+
+    def test_two_files_in_one_root_stay_separate_through_the_cli(self):
+        self.write_file_named("other.md", "# Other\n\nText.\n")
+        self.assertEqual(self.cli("new", "doc.md", "3", "3", "on doc")[0], 0)
+        code, _ = self.cli_for("other.md", "list")
+        self.assertEqual(code, 1)
+        content, sha = read_review_file(self.root, "other.md")
+        ReviewStore(self.root, "other.md").open_session(content, sha, False)
+        self.assertEqual(self.cli("new", "other.md", "3", "3", "on other")[0], 0)
+        self.assertEqual(self.cli_for("other.md", "reply", "1", "answer other")[0], 0)
+        self.assertEqual(self.cli_for("doc.md", "show", "1")[1]["thread"]["messages"][-1]["body"], "on doc")
+        other = self.cli_for("other.md", "show", "1")[1]["thread"]["messages"]
+        self.assertEqual([m["body"] for m in other], ["on other", "answer other"])
+
+    def test_wait_blocks_until_send_then_stop_releases(self):
+        process = subprocess.Popen(
+            [sys.executable, "-I", self.cli_launcher(), "wait", "--timeout", "30", "--file", "doc.md", "--root", self.root],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(process.kill)
+        time.sleep(0.6)
+        self.service.human_new_thread(0, 7, "# Title", "Hello")
+        self.service.send()
+        output, _ = process.communicate(timeout=10)
+        events = json.loads(output)["events"]
+        self.assertEqual(events[0]["payload"]["messages"][0]["body"], "Hello")
+        self.assertEqual(json.loads(output)["file"], "doc.md")
+        cursor = str(json.loads(output)["cursor"])
+        process = subprocess.Popen(
+            [sys.executable, "-I", self.cli_launcher(), "wait", "--after", cursor, "--timeout", "30", "--file", "doc.md", "--root", self.root],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(process.kill)
+        time.sleep(0.6)
+        threading.Thread(target=self.service.stop).start()
+        output, _ = process.communicate(timeout=10)
+        self.assertEqual(json.loads(output)["events"][0]["type"], "stop")
+
+    def test_wait_timeout_none_blocks_until_send(self):
+        code, result = self.cli("wait", "--timeout", "abc")
+        self.assertEqual((code, result["error"]["code"]), (1, "bad_timeout"))
+        process = subprocess.Popen(
+            [sys.executable, "-I", self.cli_launcher(), "wait", "--timeout", "none", "--file", "doc.md", "--root", self.root],
+            stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(process.kill)
+        time.sleep(2)
+        self.assertIsNone(process.poll())
+        self.service.human_new_thread(0, 7, "# Title", "Hello")
+        self.service.send()
+        output, _ = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0)
+        events = json.loads(output)["events"]
+        self.assertEqual(events[0]["payload"]["messages"][0]["body"], "Hello")
+
+    def test_serve_reports_url_and_survives_restart(self):
+        launcher = self.cli_launcher()
+        process = subprocess.Popen(
+            [sys.executable, "-I", launcher, "serve", "doc.md", "--root", self.root],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+        self.addCleanup(process.kill)
+        info = json.loads(process.stdout.readline())
+        self.assertTrue(info["url"].startswith("http://127.0.0.1:"))
+        self.assertFalse(info["created"])
+        process.terminate()
+        process.wait(10)
+        process.stdout.close()
+
+    def write_file_named(self, name, text):
+        with open(os.path.join(self.root, name), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def cli_for(self, file_name, *arguments):
+        """Like cli, but for an explicit --file."""
+        self.assertIn(arguments[0], ("list", "show", "reply", "wait"))
+        completed = subprocess.run(
+            [sys.executable, "-I", self.cli_launcher(), *arguments, "--file", file_name, "--root", self.root],
+            capture_output=True, text=True, timeout=30,
+        )
+        stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
+        return completed.returncode, json.loads(stream.strip().splitlines()[-1])
+
+    @staticmethod
+    def cli_launcher():
+        from .support import LAUNCHER
+        return LAUNCHER

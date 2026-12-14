@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Wrapper around `pi` that runs it as an orchestrator: read-only built-in
+tools, the Claude helper tools, the orchestrator system prompt, and GPT-6
+Astra via OpenRouter as the default model. Any arguments are passed straight
+through to `pi` itself."""
+
+import os
+import sys
+from pathlib import Path
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+CLAUDE_HELPERS_EXTENSION = SCRIPT_DIR / "pic-extension" / "claude-helpers.ts"
+ORCHESTRATOR_PROMPT_PATH = SCRIPT_DIR.parent / "orchestrator-prompt.md"
+
+TOOLS = "read,grep,find,ls,investigate,implement,follow_up"
+
+PI_OPTS = [
+    "--provider", "openrouter",
+    "--model", "~openai/gpt-astra-latest",
+]
+
+
+def load_orchestrator_prompt():
+    try:
+        return ORCHESTRATOR_PROMPT_PATH.read_text().strip()
+    except OSError as error:
+        sys.exit(
+            f"pic: cannot read system prompt "
+            f"{ORCHESTRATOR_PROMPT_PATH}: {error}"
+        )
+
+
+def main():
+    system_prompt = load_orchestrator_prompt()
+    argv = [
+        "pi",
+        *PI_OPTS,
+        "--extension", str(CLAUDE_HELPERS_EXTENSION),
+        "--tools", TOOLS,
+        "--append-system-prompt", system_prompt,
+        *sys.argv[1:],
+    ]
+    os.execvp("pi", argv)
+
+
+if __name__ == "__main__":
+    main()
