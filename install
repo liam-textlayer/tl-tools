@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Symlink skills from dev/claude/skills into ~/.claude/skills, hooks
 from dev/claude/hooks into ~/.claude/hooks, agents from dev/claude/agents
-into ~/.claude/agents, the claudes and claudes-from wrapper scripts into
-~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
+into ~/.claude/agents, the claudes, clauder and claudes-from wrapper scripts
+into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
 scripts into ~/bin. Also renders the
 phase-worker and implementer agents from their templates, with the shared
 coding guidelines spliced in, into ~/.claude/agents/phase-worker.md and
@@ -29,6 +29,7 @@ IMPLEMENTER_TEMPLATE = AGENTS_SRC / "implementer.md.template"
 IMPLEMENTER_DEST = AGENTS_DEST / "implementer.md"
 CODING_GUIDELINES_SRC = REPO_ROOT / "dev" / "claude" / "coding-guidelines.md"
 CLAUDES_SRC = REPO_ROOT / "dev" / "claude" / "claudes"
+CLAUDER_SRC = REPO_ROOT / "dev" / "claude" / "clauder"
 CLAUDES_FROM_SRC = REPO_ROOT / "dev" / "claude" / "claudes-from"
 HARNESS_FROM_SRC = REPO_ROOT / "dev" / "harness-from"
 PI_WRITE_SRC = REPO_ROOT / "harness" / "writer" / "pi-write"
@@ -119,6 +120,9 @@ def main():
 
     if CLAUDES_SRC.is_file():
         link_entries(CLAUDES_SRC.parent, BIN_DEST, [CLAUDES_SRC])
+
+    if CLAUDER_SRC.is_file():
+        link_entries(CLAUDER_SRC.parent, BIN_DEST, [CLAUDER_SRC])
 
     if CLAUDES_FROM_SRC.is_file():
         link_entries(CLAUDES_FROM_SRC.parent, BIN_DEST, [CLAUDES_FROM_SRC])

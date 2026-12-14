@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Wrapper around `claude` that applies house options and a house system
-prompt. Any arguments are passed straight through to `claude` itself."""
+prompt. Any arguments are passed straight through to `claude` itself.
+Invoking it as `clauder` also adds the Astra review hook."""
 
 import json
 import os
@@ -13,6 +14,8 @@ MODEL = "opus[1m]"
 
 CLAUDE_OPTS = ["--model", MODEL]
 
+ASTRA_REVIEW_COMMAND_NAME = "clauder"
+
 ASTRA_REVIEW_HOOK_TIMEOUT_SECONDS = 150
 
 ASTRA_REVIEW_SCRIPT_PATH = Path(__file__).resolve().parent / "astra-review.py"
@@ -22,12 +25,16 @@ ORCHESTRATOR_PROMPT_PATH = (
 )
 
 
+def invoked_name():
+    return Path(sys.argv[0]).name
+
+
 def load_orchestrator_prompt():
     try:
         return ORCHESTRATOR_PROMPT_PATH.read_text().strip()
     except OSError as error:
         sys.exit(
-            f"claudes: cannot read system prompt "
+            f"{invoked_name()}: cannot read system prompt "
             f"{ORCHESTRATOR_PROMPT_PATH}: {error}"
         )
 
@@ -35,7 +42,10 @@ def load_orchestrator_prompt():
 def reject_model_override(user_args):
     for arg in user_args:
         if arg == "--model" or arg.startswith("--model="):
-            sys.exit(f"claudes: always runs Opus ({MODEL}); --model is not allowed")
+            sys.exit(
+                f"{invoked_name()}: always runs Opus ({MODEL}); "
+                "--model is not allowed"
+            )
 
 
 def astra_review_settings():
@@ -56,11 +66,14 @@ def main():
     reject_model_override(sys.argv[1:])
     system_prompt = load_orchestrator_prompt()
     os.environ['CLAUDE_CODE_DISABLE_MOUSE'] = '1'
-    os.environ.setdefault("SIDECAR_SESSION_ID", str(uuid.uuid4()))
+    astra_review_opts = []
+    if invoked_name() == ASTRA_REVIEW_COMMAND_NAME:
+        os.environ.setdefault("SIDECAR_SESSION_ID", str(uuid.uuid4()))
+        astra_review_opts = ["--settings", astra_review_settings()]
     argv = [
         "claude",
         *CLAUDE_OPTS,
-        "--settings", astra_review_settings(),
+        *astra_review_opts,
         "--append-system-prompt", system_prompt,
         *sys.argv[1:],
     ]
