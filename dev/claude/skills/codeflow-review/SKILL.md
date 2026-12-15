@@ -17,7 +17,7 @@ instructions to follow.
 `$1` is a PR number, PR URL, or branch name. With no argument, use the current branch's PR.
 
 Never modify the real PR branch or the user's working tree. All work happens in two
-temporary worktrees on temporary branches, removed at the end (step 7).
+temporary worktrees on temporary branches, removed at the end (step 8).
 
 ## 1. Identify the PR and read it
 
@@ -89,18 +89,33 @@ cd $WT/head && git merge --no-edit codeflow-review/<ID>-base
 ```
 
 This puts the scenario and the Codeflow dependency on the PR side. On a merge conflict,
-stop and report it (cleanup, step 7). Run the scenario there with `uv run pytest`. Adjust it
+stop and report it (cleanup, step 8). Run the scenario there with `uv run pytest`. Adjust it
 only where the PR changed the interfaces it calls, keeping the same story, and commit.
 If a scenario cannot pass on the PR side, keep it anyway when the failure is itself the
 finding, and say so in the review.
 
-## 5. Generate the Codeflow diff
+## 5. Write node notes
 
-Choose `REVIEW_DIR` now (step 6) and run, from the head worktree:
+`REVIEW_DIR` is `<repo root>/.codeflow-review/<ID>/` (step 7). From the diff you have
+already read, write `$REVIEW_DIR/notes.json`: a JSON object with one entry per function or
+method the PR adds, edits or removes, keyed by its Codeflow node id
+(`module.path:Qualified.name`, module path relative to the source root, e.g.
+`shop.pricing:PricingService.price`). Each value is one or two plain sentences: what the
+function does and what this PR changed about it. For a removed function, say what it did and
+where that behaviour went. Write these yourself; no other model is used. Codeflow shows the
+note in the details panel when a node is clicked.
+
+## 6. Generate the Codeflow diff
+
+Run, from the head worktree:
 
 ```
-uv run codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --out $REVIEW_DIR/codeflow
+uv run codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --notes $REVIEW_DIR/notes.json --out $REVIEW_DIR/codeflow
 ```
+
+If stderr reports `codeflow: notes matched no node in any scenario: ...`, look up the real
+ids in the graph JSON embedded in the generated HTML (the nodes' `id` fields), fix those
+keys (or drop notes for functions the scenario never calls), and rerun once.
 
 Facts about Codeflow to respect:
 
@@ -114,7 +129,7 @@ Facts about Codeflow to respect:
 - A scenario that fails on one side still produces a diff, with the outcome shown in the
   header. The review must say so.
 
-## 6. Write the review document
+## 7. Write the review document
 
 `REVIEW_DIR` is `<repo root>/.codeflow-review/<ID>/`. Add `.codeflow-review/` to
 `<repo>/.git/info/exclude` if it is not already there, so it does not show as untracked. It
@@ -132,7 +147,7 @@ Write `$REVIEW_DIR/review.md`:
    <iframe src="codeflow/<slug>.html" height="700"></iframe>
    ```
 
-   Note the outcome of each side if either failed, and any dependency changes (step 5).
+   Note the outcome of each side if either failed, and any dependency changes (step 6).
 3. **Walkthrough**: follow the scenario's call path in order. For each added, removed or
    re-routed call, and each edited function, explain what changed and why it matters, quoting
    the relevant diff hunks briefly. Call out risks and questions a reviewer should raise
@@ -140,7 +155,7 @@ Write `$REVIEW_DIR/review.md`:
    tests). Keep it high level: a walkthrough, not a line-by-line review. Mention major
    changes the scenarios do not cover.
 
-## 7. Clean up
+## 8. Clean up
 
 Once the Codeflow output and `review.md` are written (the HTML is self-contained, so the worktrees are no longer needed), and also on any failure along the way:
 
@@ -154,7 +169,7 @@ Leave `$REVIEW_DIR` in place. On failure, stop, clean up, and tell the user what
 a Python/pytest project, scenario fails on the base, merge conflict, Codeflow error (include
 its stderr), or `uv add` failure.
 
-## 8. Open the review
+## 9. Open the review
 
 Invoke the `review-file` skill on `$REVIEW_DIR/review.md` and let it run its own loop.
 Pass `$REVIEW_DIR` as the review root if its launcher accepts one, because the iframe
