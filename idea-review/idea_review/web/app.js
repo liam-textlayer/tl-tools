@@ -949,6 +949,14 @@
 
   setTocOpen(tocOpen);
 
+  document.addEventListener("keydown", function (event) {
+    if (event.key.toLowerCase() !== "s" || !event.ctrlKey) {
+      return;
+    }
+    event.preventDefault();
+    $("send").click();
+  });
+
   /* ---- resizable threads column ------------------------------------------------ */
 
   var THREADS_WIDTH_KEY = "idea-review.threadsWidth";
