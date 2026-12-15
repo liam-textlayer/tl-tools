@@ -26,7 +26,10 @@ button:focus-visible, textarea:focus-visible, #doc:focus-visible { outline: 2px 
 .actions { display: flex; gap: 8px; }
 #banner { padding: 6px 16px; background: var(--thread); }
 #banner.error { background: var(--removed); }
-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); min-height: 0; }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 6px var(--threads-width, 380px); min-height: 0; }
+#threads-resizer { cursor: col-resize; touch-action: none; background: transparent; transition: background 0.1s; }
+#threads-resizer:hover, #threads-resizer:focus-visible, #threads-resizer.dragging { background: var(--selection); outline: none; }
+body.resizing-threads { cursor: col-resize; user-select: none; }
 #doc { overflow: auto; padding: 16px 24px; background: var(--panel); }
 #doc.source { font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; }
 #doc.rendered { font: 16px/1.65 system-ui, sans-serif; }
@@ -96,6 +99,7 @@ textarea { width: 100%; margin-top: 8px; padding: 6px; font: inherit; background
 @media (max-width: 820px) {
   body { height: auto; min-height: 100vh; }
   main { grid-template-columns: 1fr; }
+  #threads-resizer { display: none; }
   #doc { max-height: 60vh; }
   #threads { border-left: 0; border-top: 1px solid var(--border); }
 }

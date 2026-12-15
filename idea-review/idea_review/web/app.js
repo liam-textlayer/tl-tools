@@ -747,4 +747,114 @@
   });
 
   poll();
+  /* ---- resizable threads column ------------------------------------------------ */
+
+  var THREADS_WIDTH_KEY = "idea-review.threadsWidth";
+  var THREADS_WIDTH_DEFAULT = 380;
+  var THREADS_WIDTH_MIN = 240;
+  var DOC_WIDTH_MIN = 360;
+  var THREADS_WIDTH_STEP = 16;
+  var resizerEl = $("threads-resizer");
+  var mainEl = docEl.parentNode;
+  var threadsWidth = THREADS_WIDTH_DEFAULT;
+  var resizeFrame = 0;
+
+  function maxThreadsWidth() {
+    return Math.max(THREADS_WIDTH_MIN, mainEl.clientWidth - resizerEl.offsetWidth - DOC_WIDTH_MIN);
+  }
+
+  function clampThreadsWidth(width) {
+    return Math.round(Math.min(maxThreadsWidth(), Math.max(THREADS_WIDTH_MIN, width)));
+  }
+
+  function setThreadsWidth(width) {
+    threadsWidth = clampThreadsWidth(width);
+    mainEl.style.setProperty("--threads-width", threadsWidth + "px");
+    resizerEl.setAttribute("aria-valuemin", String(THREADS_WIDTH_MIN));
+    resizerEl.setAttribute("aria-valuemax", String(maxThreadsWidth()));
+    resizerEl.setAttribute("aria-valuenow", String(threadsWidth));
+  }
+
+  function loadThreadsWidth() {
+    try {
+      var saved = Number(window.localStorage.getItem(THREADS_WIDTH_KEY));
+      return saved > 0 && isFinite(saved) ? saved : THREADS_WIDTH_DEFAULT;
+    } catch (error) {
+      return THREADS_WIDTH_DEFAULT;
+    }
+  }
+
+  function saveThreadsWidth() {
+    try {
+      window.localStorage.setItem(THREADS_WIDTH_KEY, String(threadsWidth));
+    } catch (error) {
+      /* storage unavailable: the width lasts for this page only */
+    }
+  }
+
+  function resetThreadsWidth() {
+    setThreadsWidth(THREADS_WIDTH_DEFAULT);
+    try {
+      window.localStorage.removeItem(THREADS_WIDTH_KEY);
+    } catch (error) {
+      /* storage unavailable */
+    }
+  }
+
+  resizerEl.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    var startX = event.clientX;
+    var startWidth = threadsWidth;
+    var pendingWidth = threadsWidth;
+    resizerEl.setPointerCapture(event.pointerId);
+    resizerEl.classList.add("dragging");
+    document.body.classList.add("resizing-threads");
+
+    function onMove(moveEvent) {
+      pendingWidth = startWidth + (startX - moveEvent.clientX);
+      if (!resizeFrame) {
+        resizeFrame = requestAnimationFrame(function () {
+          resizeFrame = 0;
+          setThreadsWidth(pendingWidth);
+        });
+      }
+    }
+
+    function onEnd() {
+      resizerEl.removeEventListener("pointermove", onMove);
+      resizerEl.removeEventListener("pointerup", onEnd);
+      resizerEl.removeEventListener("pointercancel", onEnd);
+      cancelAnimationFrame(resizeFrame);
+      resizeFrame = 0;
+      setThreadsWidth(pendingWidth);
+      saveThreadsWidth();
+      resizerEl.classList.remove("dragging");
+      document.body.classList.remove("resizing-threads");
+    }
+
+    resizerEl.addEventListener("pointermove", onMove);
+    resizerEl.addEventListener("pointerup", onEnd);
+    resizerEl.addEventListener("pointercancel", onEnd);
+  });
+
+  resizerEl.addEventListener("dblclick", resetThreadsWidth);
+
+  resizerEl.addEventListener("keydown", function (event) {
+    var direction = event.key === "ArrowLeft" ? 1 : event.key === "ArrowRight" ? -1 : 0;
+    if (!direction) {
+      return;
+    }
+    event.preventDefault();
+    setThreadsWidth(threadsWidth + direction * THREADS_WIDTH_STEP);
+    saveThreadsWidth();
+  });
+
+  window.addEventListener("resize", function () {
+    setThreadsWidth(threadsWidth);
+  });
+
+  setThreadsWidth(loadThreadsWidth());
 })();
