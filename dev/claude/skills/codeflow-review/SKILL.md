@@ -178,3 +178,8 @@ its stderr), or a Codeflow install problem.
 Invoke the `review-file` skill on `$REVIEW_DIR/review.md` and let it run its own loop.
 Pass `$REVIEW_DIR` as the review root if its launcher accepts one, because the iframe
 sources are resolved relative to the document folder.
+
+When handling the user's comments, generally prefer adding to or rewriting the relevant
+section of `review.md` over only answering in the thread: the document should end up
+holding the answer. Reply in the thread briefly to say what changed and where. Answer only in
+the thread when the comment needs no change to the document.
