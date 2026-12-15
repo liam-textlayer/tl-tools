@@ -1,7 +1,7 @@
 # idea-review
 
 Review Markdown files with a human in a local browser and any agent on the command line.
-Python 3 standard library only. The tool never writes the reviewed file.
+The tool never writes the reviewed file.
 
 ## Start
 
@@ -61,10 +61,20 @@ its new lines; if it is gone or cannot be told apart from a repeat, the thread i
 ## Limits
 
 - Files must be UTF-8, non-empty and at most 5 MiB; line endings are normalized to `\n`.
-- The rendered view supports headings, paragraphs, lists, block quotes, emphasis, strong text,
-  inline and fenced code, and rules. Links show their label only (the target is in the tooltip).
-  Raw HTML, images, tables and indented code blocks appear as plain text; nothing is fetched.
+- The rendered view supports CommonMark and GitHub-flavoured Markdown: headings, paragraphs,
+  lists (including task lists), block quotes, emphasis, strong text, strikethrough, inline and
+  fenced code, rules, tables, footnotes, autolinks and hard breaks. Links show their label only
+  (the target is in the tooltip); images show their alt text as a link and are never fetched. Raw
+  HTML is shown as plain text and never interpreted.
 - The browser polls about once a second.
+
+## Rebuilding the Markdown bundle
+
+The browser page parses Markdown with a bundled copy of `mdast-util-from-markdown` and the GFM
+extensions, checked in as `idea_review/web/vendor/markdown-lib.js`. After changing the entry file in
+`build/` or the dependency versions, rebuild it (Node required):
+
+    npm install && npm run build
 
 ## Tests
 

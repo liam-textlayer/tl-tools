@@ -44,6 +44,20 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(280p
 #doc.rendered hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
 #doc.rendered .link { color: var(--accent); text-decoration: underline; }
 #doc.rendered .link.image { font-style: italic; text-decoration: none; }
+#doc.rendered .link.image:empty::before { content: "image"; }
+#doc.rendered .table-scroll { overflow-x: auto; margin: 0.6em 0; }
+#doc.rendered table { border-collapse: collapse; }
+#doc.rendered th, #doc.rendered td { border: 1px solid var(--border); padding: 4px 10px; vertical-align: top; }
+#doc.rendered th { background: var(--code); font-weight: 600; }
+#doc.rendered del { color: var(--muted); }
+#doc.rendered li.task { list-style: none; margin-left: -1.3em; }
+#doc.rendered li.task > input[type="checkbox"] { margin: 0 0.4em 0 0; vertical-align: middle; }
+#doc.rendered li.task > p:first-of-type { display: inline; }
+#doc.rendered sup { font-size: 0.75em; color: var(--accent); }
+#doc.rendered .footnotes { margin-top: 1.5em; padding-top: 0.5em; border-top: 1px solid var(--border); font-size: 0.9em; color: var(--muted); }
+#doc.rendered .footnote { overflow: hidden; }
+#doc.rendered .footnote::before { content: attr(data-label) "."; float: left; margin: 0.2em 0.5em 0 0; }
+#doc.rendered .footnote > * { margin: 0.2em 0; }
 #doc.rendered { white-space: normal; }
 #threads { overflow: auto; padding: 12px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
 .line { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.6em; }

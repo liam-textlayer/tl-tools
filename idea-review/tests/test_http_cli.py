@@ -40,7 +40,7 @@ class HttpTests(ReviewTestCase):
         return status, json.loads(data)
 
     def test_static_pages_and_headers(self):
-        for path in ("/", "/app.js", "/markdown.js", "/segments.js", "/style.css"):
+        for path in ("/", "/app.js", "/vendor/markdown-lib.js", "/markdown.js", "/segments.js", "/style.css"):
             status, headers, data = self.request("GET", path)
             self.assertEqual(status, 200, path)
             self.assertTrue(data)
@@ -54,6 +54,7 @@ class HttpTests(ReviewTestCase):
         _, _, page = self.request("GET", "/")
         self.assertIn(b'id="show-changes"', page)
         self.assertIn(b"/markdown.js", page)
+        self.assertLess(page.index(b"/vendor/markdown-lib.js"), page.index(b"/markdown.js"))
 
     def test_browser_selection_after_astral_characters_keeps_exact_quote(self):
         self.write_file("# \U0001F600 Title\n\nWord \U0001F600 **bold** tail.\n")

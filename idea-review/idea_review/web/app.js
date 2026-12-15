@@ -136,6 +136,9 @@
   }
 
   function spanEnd(span) {
+    if (span.dataset.end !== undefined) {
+      return Number(span.dataset.end);
+    }
     return span.dataset.at !== undefined ? Number(span.dataset.at) : Number(span.dataset.start) + span.textContent.length;
   }
 
@@ -144,6 +147,9 @@
       var span = node.parentElement && node.parentElement.closest("[data-start],[data-at]");
       if (!span || !docEl.contains(span)) {
         return null;
+      }
+      if (span.dataset.end !== undefined) {
+        return offset === 0 ? spanStart(span) : spanEnd(span);
       }
       return span.dataset.at !== undefined ? Number(span.dataset.at) : Number(span.dataset.start) + offset;
     }
@@ -166,7 +172,8 @@
     var spans = markerSpans().filter(function (span) { return span.dataset.start !== undefined; });
     for (var index = 0; index < spans.length; index++) {
       if (offset >= spanStart(spans[index]) && offset <= spanEnd(spans[index])) {
-        return { node: spans[index].firstChild, offset: offset - spanStart(spans[index]) };
+        var inside = spans[index].dataset.end !== undefined ? (offset > spanStart(spans[index]) ? spans[index].textContent.length : 0) : offset - spanStart(spans[index]);
+        return { node: spans[index].firstChild, offset: inside };
       }
     }
     return null;
@@ -255,18 +262,76 @@
     });
   }
 
+  /* A character reference shows its decoded character; the span carries the reference's whole source
+     range, so selection edges before and after the glyph map to its start and end. */
+  function appendDecoded(parent, node, context) {
+    var marks = context.marks.filter(function (mark) { return mark.start < node.end && mark.end > node.start; });
+    var ids = marks.filter(function (mark) { return mark.thread; }).map(function (mark) { return mark.thread; });
+    var span = el("span", {
+      class: marks.map(function (mark) { return mark.cls; }).join(" "),
+      "data-start": String(node.start),
+      "data-end": String(node.end),
+      text: node.text,
+    });
+    if (ids.length) {
+      span.setAttribute("data-threads", ids.join(" "));
+    }
+    parent.append(span);
+  }
+
   function appendInline(parent, nodes, context) {
     nodes.forEach(function (node) {
       if (node.type === "text") {
         appendRun(parent, node, context);
         return;
       }
-      var tag = { code: "code", em: "em", strong: "strong", link: "span" }[node.type];
+      if (node.type === "decoded") {
+        appendDecoded(parent, node, context);
+        return;
+      }
+      if (node.type === "break") {
+        parent.append(el("br"));
+        return;
+      }
+      var tag = { code: "code", em: "em", strong: "strong", del: "del", footnoteRef: "sup", link: "span" }[node.type];
       var props = node.type === "link" ? { class: node.image ? "link image" : "link", title: node.href } : {};
       var wrapper = el(tag, props);
       appendInline(wrapper, node.children, context);
       parent.append(wrapper);
     });
+  }
+
+  function appendTableRow(parent, cells, align, cellTag, context) {
+    var row = el("tr");
+    cells.forEach(function (cell, index) {
+      var entry = el(cellTag);
+      if (align[index]) {
+        entry.style.textAlign = align[index];
+      }
+      appendInline(entry, cell.children, context);
+      row.append(entry);
+    });
+    parent.append(row);
+  }
+
+  function appendTable(parent, block, context) {
+    var table = el("table");
+    var head = el("thead");
+    appendTableRow(head, block.head, block.align, "th", context);
+    var body = el("tbody");
+    block.rows.forEach(function (cells) {
+      appendTableRow(body, cells, block.align, "td", context);
+    });
+    table.append(head, body);
+    var scroller = el("div", { class: "table-scroll" });
+    scroller.append(table);
+    parent.append(scroller);
+  }
+
+  function appendFootnoteDefinition(parent, block, context) {
+    var note = el("div", { class: "footnote", "data-label": block.label });
+    appendBlocks(note, block.blocks, context);
+    parent.append(note);
   }
 
   function appendBlocks(parent, blocks, context) {
@@ -285,12 +350,25 @@
         parent.append(quote);
       } else if (block.type === "list") {
         var list = el(block.ordered ? "ol" : "ul");
+        if (block.ordered && block.start !== 1) {
+          list.setAttribute("start", String(block.start));
+        }
         block.items.forEach(function (item) {
           var entry = el("li");
+          if (item.checked !== undefined) {
+            entry.className = "task";
+            var box = el("input", { type: "checkbox", disabled: "" });
+            box.checked = item.checked;
+            entry.append(box);
+          }
           appendBlocks(entry, item.blocks, context);
           list.append(entry);
         });
         parent.append(list);
+      } else if (block.type === "table") {
+        appendTable(parent, block, context);
+      } else if (block.type === "footnoteDefinition") {
+        appendFootnoteDefinition(parent, block, context);
       } else if (block.type === "code") {
         var pre = el("pre");
         block.lines.forEach(function (line) {
@@ -305,6 +383,17 @@
     });
   }
 
+  /* Footnote definitions are gathered into one section after the body. */
+  function appendDocumentBlocks(parent, blocks, context) {
+    appendBlocks(parent, blocks.filter(function (block) { return block.type !== "footnoteDefinition"; }), context);
+    var notes = blocks.filter(function (block) { return block.type === "footnoteDefinition"; });
+    if (notes.length) {
+      var section = el("section", { class: "footnotes" });
+      appendBlocks(section, notes, context);
+      parent.append(section);
+    }
+  }
+
   function renderDocument(data) {
     docEl.replaceChildren();
     docEl.className = state.showChanges ? "source" : "rendered";
@@ -316,7 +405,12 @@
     if (!state.showChanges) {
       var context = { content: data.file.content, marks: threadMarks(data.threads) };
       var fragment = document.createDocumentFragment();
-      appendBlocks(fragment, Markdown.parse(context.content), context);
+      try {
+        appendDocumentBlocks(fragment, Markdown.parse(context.content), context);
+      } catch (error) {
+        docEl.append(el("p", { class: "file-error", text: error.message }));
+        return;
+      }
       docEl.append(fragment);
       return;
     }

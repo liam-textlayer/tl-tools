@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const path = require("node:path");
 const web = path.join(__dirname, "..", "..", "idea_review", "web");
 const Segments = require(path.join(web, "segments.js"));
+require("./load-markdown-lib.js");
 const Markdown = require(path.join(web, "markdown.js"));
 
 test("splitLines keeps offsets and drops the trailing empty line", () => {

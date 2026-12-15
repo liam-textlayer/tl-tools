@@ -1,0 +1,211 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const path = require("node:path");
+require("./load-markdown-lib.js");
+const Markdown = require(path.join(__dirname, "..", "..", "idea_review", "web", "markdown.js"));
+
+const SAMPLE = [
+  "# Title *em* **strong** ~~gone~~ `code`",
+  "",
+  "Text with [a link](http://x.example/a) and <http://auto.example> and www.lit.example and ![the alt](pic.png).",
+  "Escaped \\*star\\* and an entity &amp; &#169; and an emoji \u{1F600} end.  ",
+  "Hard break above, raw <b>html</b> inline.[^n]",
+  "",
+  "- one",
+  "  - nested",
+  "- [ ] open task",
+  "- [x] done task",
+  "",
+  "> quote",
+  "> - inside quote",
+  "",
+  "```js",
+  "let a = 1;",
+  "",
+  "let b = 2;",
+  "```",
+  "",
+  "---",
+  "",
+  "| Left | *Mid* | Right |",
+  "|:-----|:-----:|------:|",
+  "| **a** | `b` | c \\| d |",
+  "| x | y | z |",
+  "",
+  "<div>",
+  "raw block",
+  "</div>",
+  "",
+  "[^n]: The note.",
+  "",
+].join("\n");
+
+function inlineNodes(nodes) {
+  return nodes.flatMap((node) => [node].concat(node.children ? inlineNodes(node.children) : []));
+}
+
+function blockInlines(blocks) {
+  return blocks.flatMap((block) => {
+    if (block.type === "table") {
+      return inlineNodes([].concat(block.head, ...block.rows).flatMap((cell) => cell.children));
+    }
+    if (block.children) {
+      return inlineNodes(block.children);
+    }
+    if (block.blocks) {
+      return blockInlines(block.blocks);
+    }
+    if (block.items) {
+      return block.items.flatMap((item) => blockInlines(item.blocks));
+    }
+    return (block.lines || []).map((line) => ({ type: "text", start: line.start, text: line.text }));
+  });
+}
+
+test("a document using every feature yields the expected blocks", () => {
+  const blocks = Markdown.parse(SAMPLE);
+  assert.deepStrictEqual(
+    blocks.map((block) => block.type),
+    ["heading", "paragraph", "list", "quote", "code", "rule", "table", "paragraph", "footnoteDefinition"]
+  );
+  const list = blocks[2];
+  assert.deepStrictEqual(list.items.map((item) => item.checked), [undefined, false, true]);
+  assert.strictEqual(list.items[0].blocks[1].type, "list");
+  assert.strictEqual(blocks[3].blocks[1].type, "list");
+  assert.deepStrictEqual(blocks[4].lines.map((line) => line.text), ["let a = 1;", "", "let b = 2;"]);
+  const table = blocks[6];
+  assert.deepStrictEqual(table.align, ["left", "center", "right"]);
+  assert.strictEqual(table.head.length, 3);
+  assert.strictEqual(table.rows.length, 2);
+  const types = new Set(blockInlines(blocks).map((node) => node.type));
+  ["em", "strong", "del", "code", "link", "break", "footnoteRef", "decoded"].forEach((type) => assert.ok(types.has(type), type));
+  const links = blockInlines(blocks).filter((node) => node.type === "link");
+  assert.deepStrictEqual(links.map((link) => [link.image, link.href]), [
+    [false, "http://x.example/a"],
+    [false, "http://auto.example"],
+    [false, "http://www.lit.example"],
+    [true, "pic.png"],
+  ]);
+});
+
+test("every ordinary run is a verbatim slice and syntax never appears in runs", () => {
+  const runs = blockInlines(Markdown.parse(SAMPLE)).filter((node) => node.type === "text");
+  assert.ok(runs.length > 20);
+  runs.forEach((run) => assert.strictEqual(SAMPLE.substr(run.start, run.text.length), run.text));
+  const shown = runs.map((run) => run.text).join("|");
+  ["**", "~~", "](", "[^", "\\*", "\\|", "[ ]", "[x]", "```", "|:--"].forEach((marker) => assert.ok(!shown.includes(marker), marker));
+  assert.ok(shown.includes("<b>html</b>"));
+  assert.ok(shown.includes("<div>"));
+  assert.ok(runs.some((run) => run.text.includes("\u{1F600}")));
+  assert.ok(runs.some((run) => run.text === "*star*" || run.text.startsWith("*star")));
+  assert.ok(runs.some((run) => run.text === "c | d" || run.text.includes("|")));
+});
+
+test("decoded nodes cover exactly the character reference and show the decoded character", () => {
+  const decoded = blockInlines(Markdown.parse(SAMPLE)).filter((node) => node.type === "decoded");
+  assert.deepStrictEqual(
+    decoded.map((node) => [SAMPLE.slice(node.start, node.end), node.text]),
+    [["&amp;", "&"], ["&#169;", "©"]]
+  );
+});
+
+test("ordinary and decoded nodes tile each paragraph in order without overlap", () => {
+  const content = "a &amp; b \\# c &#x1F600; d &bogus; e\nnext &lt;line\n";
+  const nodes = blockInlines(Markdown.parse(content));
+  let cursor = 0;
+  nodes.forEach((node) => {
+    const end = node.type === "decoded" ? node.end : node.start + node.text.length;
+    assert.ok(node.start >= cursor, "overlap at " + node.start);
+    cursor = end;
+  });
+  const shown = nodes.map((node) => node.text).join("");
+  assert.strictEqual(shown, "a & b # c \u{1F600} d &bogus; e\nnext <line");
+});
+
+test("backslash escapes drop the backslash and start the run after it", () => {
+  const runs = blockInlines(Markdown.parse("x \\*y\\* z")).filter((node) => node.type === "text");
+  assert.deepStrictEqual(runs.map((run) => [run.start, run.text]), [[0, "x "], [3, "*y"], [6, "* z"]]);
+});
+
+test("code spans, quoted paragraphs and indented code keep exact offsets", () => {
+  const content = "> a `b\n> c` d\n> e\n\n    indented *x*\n";
+  const blocks = Markdown.parse(content);
+  blockInlines(blocks).forEach((node) => {
+    if (node.type === "text") {
+      assert.strictEqual(content.substr(node.start, node.text.length), node.text);
+    }
+  });
+  assert.deepStrictEqual(blocks[1].lines.map((line) => line.text), ["indented *x*"]);
+  const quoteText = blockInlines(blocks[0].blocks).map((node) => node.text).join("");
+  assert.ok(!quoteText.includes(">"));
+});
+
+test("parse reports a missing library", () => {
+  const saved = globalThis.MD;
+  globalThis.MD = undefined;
+  try {
+    assert.throws(() => Markdown.parse("x"), /Markdown library failed to load/);
+  } finally {
+    globalThis.MD = saved;
+  }
+});
+
+test("an ordered list carries its start number and a list from 1 or a bullet list has no other start", () => {
+  const [three, one, bullet] = Markdown.parse("3. a\n4. b\n\ntext\n\n1. x\n2. y\n\n- z\n").filter((block) => block.type === "list");
+  assert.strictEqual(three.ordered, true);
+  assert.strictEqual(three.start, 3);
+  assert.strictEqual(three.items.length, 2);
+  assert.strictEqual(one.start, 1);
+  assert.strictEqual(bullet.ordered, false);
+  assert.strictEqual(bullet.start, undefined);
+});
+
+function codeBlocks(blocks) {
+  return blocks.flatMap((block) => {
+    if (block.type === "code") {
+      return [block];
+    }
+    const nested = (block.blocks || []).concat(...(block.items || []).map((item) => item.blocks));
+    return codeBlocks(nested);
+  });
+}
+
+function referenceCode(source) {
+  const tree = globalThis.MD.fromMarkdown(source, { extensions: [globalThis.MD.gfm()], mdastExtensions: [globalThis.MD.gfmFromMarkdown()] });
+  const values = [];
+  (function collect(node) {
+    if (node.type === "code") {
+      values.push(node.value);
+    }
+    (node.children || []).forEach(collect);
+  })(tree);
+  return values;
+}
+
+const TAB_CASES = [
+  ["indented with a leading tab", "para\n\n\tcode a\n\t\tdeeper\n\n\tcode b\n", ["code a", "\tdeeper", "", "code b"], true],
+  ["fenced with leading tabs", "```\n\ttab line\n\t\ttwo\nplain\n```\n", ["\ttab line", "\t\ttwo", "plain"], true],
+  ["fenced in a list item with tab lines", "- item\n\n  ```\n  \tin list\n  \t\tmore\n  ```\n", ["\tin list", "\t\tmore"], true],
+  ["tab-indented fence in a list item", "-\titem\n\n\t```\n\t\ttabbed\n\t```\n", ["\ttabbed"], true],
+  ["fenced in a quote with a tab after >", ">\t```\n>\t\ttabbed\n>\t```\n", ["\ttabbed"], true],
+  ["fenced in a quote with tab lines", "> ```\n> \ttab\n> ```\n", ["\ttab"], true],
+  ["indented code in a quote, partly used tab", ">\t\tcode in quote\n>\t\t\tdeeper\n", ["code in quote", "\tdeeper"], false],
+  ["indented code in a list item, partly used tab", "- item\n\n\t\tcode in list\n", ["code in list"], false],
+];
+
+TAB_CASES.forEach(([name, source, expected, matchesReference]) => {
+  test("tabs in code: " + name, () => {
+    const codes = codeBlocks(Markdown.parse(source));
+    assert.strictEqual(codes.length, 1);
+    const shown = codes[0].lines.map((line) => line.text);
+    assert.deepStrictEqual(shown, expected);
+    codes[0].lines.forEach((line) => assert.strictEqual(source.substr(line.start, line.text.length), line.text));
+    const reference = referenceCode(source)[0].split("\n");
+    if (matchesReference) {
+      assert.deepStrictEqual(shown, reference);
+    } else {
+      // A partly used tab expands to spaces with no verbatim source slice, so only the verbatim remainder is shown.
+      shown.forEach((text, index) => assert.ok(reference[index].endsWith(text)));
+    }
+  });
+});
