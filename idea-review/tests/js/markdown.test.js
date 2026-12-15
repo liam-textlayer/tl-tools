@@ -301,3 +301,21 @@ test("headings is empty for a document without headings", () => {
   assert.deepStrictEqual(Markdown.headings("Just text.\n\n```\n# fenced\n```\n\n- list\n"), []);
   assert.deepStrictEqual(Markdown.headings(""), []);
 });
+
+test("a lone iframe with a relative src becomes an iframe block and other raw html stays text", () => {
+  const source = '<iframe src="viz/a.html" height="400" onload="x()"></iframe>\n\n<div>x</div>\n';
+  const blocks = Markdown.parse(source);
+  assert.deepStrictEqual(blocks.map((block) => block.type), ["iframe", "paragraph"]);
+  assert.deepStrictEqual(blocks[0], { type: "iframe", src: "viz/a.html", height: 400 });
+  assert.strictEqual(blockInlines([blocks[1]])[0].text, "<div>x</div>");
+  assert.strictEqual(Markdown.parse('<iframe src="a.html"></iframe>')[0].height, 600);
+});
+
+test("an iframe with an absolute, rooted or missing src stays plain text", () => {
+  ["https://x.example/a.html", "//x.example/a.html", "/etc/a.html", "javascript:alert(1)", ""].forEach((src) => {
+    const block = Markdown.parse('<iframe src="' + src + '"></iframe>')[0];
+    assert.strictEqual(block.type, "paragraph", src);
+  });
+  assert.strictEqual(Markdown.parse("<iframe></iframe>")[0].type, "paragraph");
+  assert.strictEqual(Markdown.parse('<iframe src="a.html">text</iframe>')[0].type, "paragraph");
+});

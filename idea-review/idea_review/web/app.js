@@ -371,6 +371,11 @@
     parent.append(note);
   }
 
+  function iframeElement(block) {
+    var path = block.src.split("/").map(encodeURIComponent).join("/");
+    return el("iframe", { class: "embedded-page", src: "/files/" + path, sandbox: "allow-scripts", height: String(block.height) });
+  }
+
   function appendBlocks(parent, blocks, context) {
     blocks.forEach(function (block) {
       if (block.type === "heading") {
@@ -404,6 +409,8 @@
         parent.append(list);
       } else if (block.type === "math") {
         parent.append(equationElement(block, context));
+      } else if (block.type === "iframe") {
+        parent.append(iframeElement(block));
       } else if (block.type === "table") {
         appendTable(parent, block, context);
       } else if (block.type === "footnoteDefinition") {

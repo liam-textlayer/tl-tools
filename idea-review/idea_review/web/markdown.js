@@ -2,12 +2,41 @@
    turns the file into a block tree using the CommonMark and GitHub-flavoured parser in the global
    MD. Every text run is a verbatim slice of the file at its exact UTF-16 offset, so a selection in
    the rendered page maps back to the source. Syntax characters (markers, fences, escapes, link
-   targets) are dropped from the runs and no HTML is interpreted. A character reference such as
+   targets) are dropped from the runs. Raw HTML is shown as source text, except a block holding one
+   <iframe src="relative/path"></iframe> element, which becomes an "iframe" block carrying only its
+   relative src and pixel height. A character reference such as
    &amp; becomes a "decoded" node holding the shown character and the source range it replaces. A
    $...$ or $$...$$ equation becomes one atomic "math" node holding the whole source range
    (delimiters included) and its KaTeX HTML. */
 (function (root) {
   "use strict";
+
+  var IFRAME_ELEMENT = /^<iframe((?:\s[^<>]*)?)>\s*<\/iframe>$/i;
+  var ABSOLUTE_OR_ROOTED = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i;
+  var DEFAULT_IFRAME_HEIGHT = 600;
+
+  /** Return the value of a quoted attribute in an element's attribute text, or null when it is absent. */
+  function attributeValue(attributes, name) {
+    var found = new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", "i").exec(attributes);
+    if (!found) {
+      return null;
+    }
+    return found[1] !== undefined ? found[1] : found[2];
+  }
+
+  /** Return an iframe block for a raw HTML block that is one iframe with a relative src, else null. */
+  function iframeBlock(html) {
+    var element = IFRAME_ELEMENT.exec(html.trim());
+    if (!element) {
+      return null;
+    }
+    var src = attributeValue(element[1], "src");
+    if (src === null || src === "" || ABSOLUTE_OR_ROOTED.test(src)) {
+      return null;
+    }
+    var height = attributeValue(element[1], "height");
+    return { type: "iframe", src: src, height: height !== null && /^\d+$/.test(height) && Number(height) > 0 ? Number(height) : DEFAULT_IFRAME_HEIGHT };
+  }
 
   var FENCE = /^\s{0,3}(```|~~~)/;
   var HEADING = /^\s{0,3}(#{1,6})\s/;
@@ -280,7 +309,7 @@
         case "paragraph":
           return { type: "paragraph", children: inlineChildren(node) };
         case "html":
-          return { type: "paragraph", children: sourceNodes(node.position.start.offset, node.position.end.offset, false) };
+          return iframeBlock(node.value) || { type: "paragraph", children: sourceNodes(node.position.start.offset, node.position.end.offset, false) };
         case "math":
           return mathNode(node, true);
         case "thematicBreak":

@@ -65,7 +65,11 @@ its new lines; if it is gone or cannot be told apart from a repeat, the thread i
   lists (including task lists), block quotes, emphasis, strong text, strikethrough, inline and
   fenced code, rules, tables, footnotes, autolinks and hard breaks. Links show their label only
   (the target is in the tooltip); images show their alt text as a link and are never fetched. Raw
-  HTML is shown as plain text and never interpreted.
+  HTML is shown as plain text and never interpreted, with one exception: a block consisting of a
+  single `<iframe src="path/to/page.html" height="400"></iframe>` with a relative `src` is shown
+  as a live sandboxed frame (scripts allowed, `height` in pixels, default 600; other attributes
+  are ignored). The page is served from `/files/` and must sit in the reviewed document's folder
+  or below; anything outside that folder is refused.
 - The browser polls about once a second.
 
 ## Rebuilding the Markdown bundle

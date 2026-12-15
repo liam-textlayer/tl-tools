@@ -103,6 +103,56 @@ class HttpTests(ReviewTestCase):
         self.assertIn("style-src 'self' 'unsafe-inline'", policy)
         self.assertIn("default-src 'none'", policy)
 
+    def write_sibling(self, relative_path, text):
+        full_path = os.path.join(self.root, relative_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_sibling_html_is_served_with_framing_headers(self):
+        self.write_sibling("viz/a.html", "<script>document.title = 'x'</script>")
+        status, headers, data = self.request("GET", "/files/viz/a.html")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<script>", data)
+        header_map = dict(headers)
+        self.assertEqual(header_map["Content-Type"], "text/html; charset=utf-8")
+        policy = header_map["Content-Security-Policy"]
+        for directive in ("script-src 'unsafe-inline'", "style-src 'unsafe-inline'", "img-src data:", "frame-ancestors 'self'"):
+            self.assertIn(directive, policy)
+        self.assertNotIn("X-Frame-Options", header_map)
+        self.assertIn("frame-src 'self'", dict(self.request("GET", "/")[1])["Content-Security-Policy"])
+
+    def test_files_route_refuses_paths_outside_the_document_folder(self):
+        self.write_sibling("sub/doc.md", "# Nested\n")
+        outside = os.path.join(os.path.dirname(self.root), "outside-" + os.path.basename(self.root) + ".txt")
+        with open(outside, "w") as handle:
+            handle.write("secret")
+        self.addCleanup(os.remove, outside)
+        os.symlink(outside, os.path.join(self.root, "escape.txt"))
+        for path in (
+            "/files/../outside.txt",
+            "/files/%2e%2e/%2e%2e/etc/hosts",
+            "/files/..%2fstore.py",
+            "/files//etc/hosts",
+            "/files/escape.txt",
+            "/files/missing.html",
+            "/files/",
+            "/files/%00",
+            "/files/.idea-review/threads.db",
+        ):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+
+    def test_files_route_follows_the_reviewed_document_folder(self):
+        self.file_name = "sub/doc.md"
+        os.makedirs(os.path.join(self.root, "sub"), exist_ok=True)
+        self.write_file("# Nested\n")
+        self.open_session()
+        self.server.service = self.service
+        self.write_sibling("sub/page.html", "<p>in</p>")
+        self.write_sibling("top.html", "<p>top</p>")
+        self.assertEqual(self.request("GET", "/files/page.html")[0], 200)
+        self.assertEqual(self.request("GET", "/files/../top.html")[0], 404)
+
     def test_page_offers_show_changes_and_rendered_document(self):
         _, _, page = self.request("GET", "/")
         self.assertIn(b'id="show-changes"', page)

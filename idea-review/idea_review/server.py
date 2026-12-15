@@ -6,13 +6,15 @@ body. No CORS headers are ever sent.
 """
 
 import json
+import mimetypes
 import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from .errors import ReviewError
+from .files import STATE_DIRECTORY, real_root
 from .service import ReviewService
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -45,13 +47,20 @@ FONT_CONTENT_TYPES = {
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
-        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
 }
+
+FILES_ROUTE_PREFIX = "/files/"
+# Files beside the reviewed document are framed by the review page and run their own inline scripts and styles.
+FRAMED_FILE_CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+)
 
 THREAD_ACTION_PATTERN = re.compile(r"^/api/threads/(\d+)/(messages|resolve|reopen)$")
 DRAFT_DELETE_PATTERN = re.compile(r"^/api/messages/(\d+)/delete$")
@@ -114,11 +123,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     # ---- responses ---------------------------------------------------------------
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, security_headers=SECURITY_HEADERS):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        for name, value in SECURITY_HEADERS.items():
+        for name, value in security_headers.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
@@ -141,6 +150,27 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as handle:
             self._send(200, handle.read(), content_type)
 
+    def _send_document_sibling_file(self, relative_path):
+        """Serve a file under the folder holding the reviewed document, for framing in the review page."""
+        root = real_root(self.server.service.root)
+        document_directory = os.path.dirname(os.path.join(root, self.server.service.store.session()["file"]))
+        directory = os.path.realpath(document_directory)
+        requested = unquote(relative_path)
+        if "\0" in requested:
+            raise ReviewError("not_found", "No such route", 404)
+        full_path = os.path.realpath(os.path.join(directory, requested))
+        inside = full_path.startswith(directory + os.sep)
+        in_state_directory = full_path.startswith(os.path.join(root, STATE_DIRECTORY) + os.sep)
+        if not inside or in_state_directory or not os.path.isfile(full_path):
+            raise ReviewError("not_found", "No such route", 404)
+        content_type = mimetypes.guess_type(full_path)[0] or "application/octet-stream"
+        if content_type.startswith("text/") or content_type in ("application/javascript", "application/json"):
+            content_type += "; charset=utf-8"
+        headers = dict(SECURITY_HEADERS, **{"Content-Security-Policy": FRAMED_FILE_CONTENT_SECURITY_POLICY})
+        del headers["X-Frame-Options"]
+        with open(full_path, "rb") as handle:
+            self._send(200, handle.read(), content_type, headers)
+
     def do_GET(self):
         try:
             self._check_origin(is_write=False)
@@ -153,6 +183,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._send_vendor_file(KATEX_DIRECTORY, KATEX_CONTENT_TYPES, path[len(KATEX_ROUTE_PREFIX):])
             elif path.startswith(FONTS_ROUTE_PREFIX):
                 self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
+            elif path.startswith(FILES_ROUTE_PREFIX):
+                self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):])
             elif path == "/api/state":
                 since = parse_qs(query).get("since", [None])[0]
                 self._send_json(200, {"ok": True, **self.server.service.browser_state(since)})

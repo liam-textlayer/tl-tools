@@ -73,6 +73,7 @@ body.resizing-threads { cursor: col-resize; user-select: none; }
 #doc.rendered pre code { background: none; border: 0; padding: 0; font: inherit; }
 #doc.rendered .code-line { white-space: pre; min-height: 1.6em; }
 #doc.rendered hr { border: 0; border-top: 1px solid var(--border); margin: 2em 0; }
+#doc.rendered .embedded-page { display: block; width: 100%; margin: 1.1em 0; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
 #doc.rendered .link { color: var(--accent); text-decoration: underline; text-decoration-color: rgba(138, 180, 255, 0.4); text-underline-offset: 3px; }
 #doc.rendered .link.image { font-style: italic; text-decoration: none; }
 #doc.rendered .link.image:empty::before { content: "image"; }
