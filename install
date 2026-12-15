@@ -14,6 +14,7 @@ For pi: symlinks the harness-neutral skills into ~/.pi/agent/skills and the
 extensions from dev/pi/extensions into ~/.pi/agent/extensions. The skills
 left out need subagents, which pi doesn't have (see PI_SKIP_SKILLS)."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,7 @@ HARNESS_FROM_SRC = REPO_ROOT / "dev" / "harness-from"
 PI_WRITE_SRC = REPO_ROOT / "harness" / "writer" / "pi-write"
 PIC_SRC = REPO_ROOT / "dev" / "pi" / "pic"
 BIN_DEST = Path.home() / "bin"
-CODEFLOW_REPO = "TextLayer-Sandbox/codeflow"
+CODEFLOW_CLONE_URL = "https://github.com/TextLayer-Sandbox/codeflow.git"
 CODEFLOW_CHECKOUT = Path.home() / ".local" / "share" / "tl-tools" / "codeflow"
 PI_SKILLS_DEST = Path.home() / ".pi" / "agent" / "skills"
 PI_EXTENSIONS_SRC = REPO_ROOT / "dev" / "pi" / "extensions"
@@ -100,14 +101,16 @@ def render_agent_template(template_path: Path, dest_path: Path) -> None:
 
 
 def run_quietly(command) -> bool:
-    result = subprocess.run(command, capture_output=True, text=True)
+    # Fail instead of waiting on a credential prompt that nobody can answer.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    result = subprocess.run(command, capture_output=True, text=True, env=env)
     if result.returncode != 0:
         print(result.stderr.strip(), file=sys.stderr)
     return result.returncode == 0
 
 
 def install_codeflow() -> None:
-    missing = [tool for tool in ("gh", "uv") if shutil.which(tool) is None]
+    missing = [tool for tool in ("git", "uv") if shutil.which(tool) is None]
     if missing:
         print(f"warning: codeflow not installed, {' and '.join(missing)} not found on PATH")
         return
@@ -117,11 +120,11 @@ def install_codeflow() -> None:
         action = "updated"
     else:
         CODEFLOW_CHECKOUT.parent.mkdir(parents=True, exist_ok=True)
-        fetched = run_quietly(["gh", "repo", "clone", CODEFLOW_REPO, str(CODEFLOW_CHECKOUT)])
+        fetched = run_quietly(["git", "clone", CODEFLOW_CLONE_URL, str(CODEFLOW_CHECKOUT)])
         action = "cloned"
 
     if not fetched:
-        print(f"warning: codeflow not installed, could not get {CODEFLOW_REPO}")
+        print(f"warning: codeflow not installed, could not get {CODEFLOW_CLONE_URL}")
         return
 
     if not run_quietly(
