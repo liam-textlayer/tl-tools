@@ -2,3 +2,6 @@
 export { fromMarkdown } from "mdast-util-from-markdown";
 export { gfm } from "micromark-extension-gfm";
 export { gfmFromMarkdown } from "mdast-util-gfm";
+export { math } from "micromark-extension-math";
+export { mathFromMarkdown } from "mdast-util-math";
+export { renderToString as renderKatex } from "katex";

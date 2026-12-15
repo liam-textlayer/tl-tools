@@ -3,7 +3,9 @@
    MD. Every text run is a verbatim slice of the file at its exact UTF-16 offset, so a selection in
    the rendered page maps back to the source. Syntax characters (markers, fences, escapes, link
    targets) are dropped from the runs and no HTML is interpreted. A character reference such as
-   &amp; becomes a "decoded" node holding the shown character and the source range it replaces. */
+   &amp; becomes a "decoded" node holding the shown character and the source range it replaces. A
+   $...$ or $$...$$ equation becomes one atomic "math" node holding the whole source range
+   (delimiters included) and its KaTeX HTML. */
 (function (root) {
   "use strict";
 
@@ -50,6 +52,26 @@
 
   function textRun(start, text) {
     return { type: "text", start: start, text: text };
+  }
+
+  /** KaTeX markup for one equation; invalid LaTeX renders as error-styled source. Null if KaTeX itself fails. */
+  function renderEquation(source, display) {
+    try {
+      return MD.renderKatex(source, { displayMode: display, throwOnError: false });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function mathNode(node, display) {
+    return {
+      type: "math",
+      start: node.position.start.offset,
+      end: node.position.end.offset,
+      display: display,
+      source: node.value,
+      html: renderEquation(node.value, display),
+    };
   }
 
   /** Join text runs that are adjacent in the file so raw HTML and the text around it stay in one run. */
@@ -197,6 +219,8 @@
           return [{ type: "link", image: true, href: node.url, children: sourceNodes(start + 2, imageAltEnd(node), true) }];
         case "imageReference":
           return [{ type: "link", image: true, href: definitions[node.identifier] || "", children: sourceNodes(start + 2, imageAltEnd(node), true) }];
+        case "inlineMath":
+          return [mathNode(node, false)];
         case "footnoteReference":
           return [{ type: "footnoteRef", children: sourceNodes(start + 2, end - 1, false) }];
         default:
@@ -257,6 +281,8 @@
           return { type: "paragraph", children: inlineChildren(node) };
         case "html":
           return { type: "paragraph", children: sourceNodes(node.position.start.offset, node.position.end.offset, false) };
+        case "math":
+          return mathNode(node, true);
         case "thematicBreak":
           return { type: "rule" };
         case "code":
@@ -298,16 +324,64 @@
     return blockChildren(tree);
   }
 
-  /** Parse a whole file's content into blocks whose text runs carry their exact file offsets. */
-  function parse(content) {
+  function parseTree(content) {
     if (typeof MD === "undefined") {
       throw new Error(ERROR_MESSAGE);
     }
-    var tree = MD.fromMarkdown(content, { extensions: [MD.gfm()], mdastExtensions: [MD.gfmFromMarkdown()] });
-    return convert(content, tree);
+    return MD.fromMarkdown(content, {
+      extensions: [MD.gfm(), MD.math()],
+      mdastExtensions: [MD.gfmFromMarkdown(), MD.mathFromMarkdown()],
+    });
   }
 
-  var api = { lineKinds: lineKinds, parse: parse };
+  /** Parse a whole file's content into blocks whose text runs carry their exact file offsets. */
+  function parse(content) {
+    return convert(content, parseTree(content));
+  }
+
+  /** The source range of every equation in the file, delimiters included, in document order. */
+  function equationRanges(content) {
+    var ranges = [];
+    function walk(node) {
+      if (node.type === "inlineMath" || node.type === "math") {
+        ranges.push({ start: node.position.start.offset, end: node.position.end.offset });
+      }
+      (node.children || []).forEach(walk);
+    }
+    walk(parseTree(content));
+    return ranges;
+  }
+
+  /** The plain text an inline node shows, with formatting markers dropped. */
+  function plainText(node) {
+    if (node.type === "text" || node.type === "inlineCode" || node.type === "inlineMath") {
+      return node.value;
+    }
+    if (node.type === "image" || node.type === "imageReference") {
+      return node.alt || "";
+    }
+    return (node.children || []).map(plainText).join("");
+  }
+
+  /** Every heading in document order as {level, text, line} with a 1-based source line and plain text.
+      Headings inside footnote definitions are left out because they render apart from the body. */
+  function headings(content) {
+    var found = [];
+    function walk(node) {
+      if (node.type === "footnoteDefinition") {
+        return;
+      }
+      if (node.type === "heading") {
+        found.push({ level: node.depth, text: plainText(node).trim(), line: node.position.start.line });
+        return;
+      }
+      (node.children || []).forEach(walk);
+    }
+    walk(parseTree(content));
+    return found;
+  }
+
+  var api = { lineKinds: lineKinds, parse: parse, equationRanges: equationRanges, headings: headings };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

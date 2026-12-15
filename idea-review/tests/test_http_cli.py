@@ -50,6 +50,59 @@ class HttpTests(ReviewTestCase):
         self.assertEqual(self.request("GET", "/../store.py")[0], 404)
         self.assertEqual(self.request("GET", "/api/nothing")[0], 404)
 
+    def test_katex_files_are_served_with_their_content_types(self):
+        status, headers, data = self.request("GET", "/vendor/katex/katex.min.css")
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(headers)["Content-Type"], "text/css; charset=utf-8")
+        self.assertIn(b".katex", data)
+        status, headers, data = self.request("GET", "/vendor/katex/fonts/KaTeX_Main-Regular.woff2")
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(headers)["Content-Type"], "font/woff2")
+        self.assertTrue(data)
+
+    def test_katex_route_rejects_traversal_and_unknown_files(self):
+        for path in (
+            "/vendor/katex/../markdown-lib.js",
+            "/vendor/katex/../../server.py",
+            "/vendor/katex/fonts/../../../../server.css",
+            "/vendor/katex/%2e%2e/%2e%2e/server.py",
+            "/vendor/katex/..%2f..%2fstyle.css",
+            "/vendor/katex//etc/hosts.css",
+            "/vendor/katex/LICENSE",
+            "/vendor/katex/missing.css",
+            "/vendor/katex/fonts",
+        ):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+
+    def test_bundled_fonts_are_served_with_their_content_types(self):
+        status, headers, data = self.request("GET", "/vendor/fonts/inter-latin-wght-normal.woff2")
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(headers)["Content-Type"], "font/woff2")
+        self.assertTrue(data)
+        status, headers, data = self.request("GET", "/vendor/fonts/Inter-OFL.txt")
+        self.assertEqual(status, 200)
+        self.assertEqual(dict(headers)["Content-Type"], "text/plain; charset=utf-8")
+        self.assertIn(b"SIL Open Font License", data)
+
+    def test_font_route_rejects_traversal_and_unknown_files(self):
+        for path in (
+            "/vendor/fonts/../markdown-lib.js",
+            "/vendor/fonts/../../server.py",
+            "/vendor/fonts/%2e%2e/%2e%2e/server.py",
+            "/vendor/fonts/..%2f..%2fstyle.css",
+            "/vendor/fonts//etc/hosts.txt",
+            "/vendor/fonts/missing.woff2",
+            "/vendor/fonts/",
+        ):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+
+    def test_content_security_policy_allows_own_fonts_and_inline_styles(self):
+        _, headers, _ = self.request("GET", "/")
+        policy = dict(headers)["Content-Security-Policy"]
+        self.assertIn("font-src 'self'", policy)
+        self.assertIn("style-src 'self' 'unsafe-inline'", policy)
+        self.assertIn("default-src 'none'", policy)
+
     def test_page_offers_show_changes_and_rendered_document(self):
         _, _, page = self.request("GET", "/")
         self.assertIn(b'id="show-changes"', page)

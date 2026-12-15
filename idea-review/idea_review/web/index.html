@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Idea review</title>
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -14,6 +15,7 @@
   </div>
   <div id="diff-summary" class="summary" aria-live="polite"></div>
   <div class="options">
+    <button id="toc-toggle" type="button" aria-pressed="true" aria-controls="toc" title="Show or hide contents (T)">Contents</button>
     <button id="show-changes" type="button" aria-pressed="false">Show changes</button>
     <label id="removed-option" hidden><input type="checkbox" id="show-removed" checked> Removed words</label>
     <button id="resolved-toggle" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
@@ -26,6 +28,7 @@
 </header>
 <div id="banner" role="status" aria-live="polite" hidden></div>
 <main>
+  <nav id="toc" aria-label="Table of contents"></nav>
   <section id="doc" aria-label="Document" tabindex="0"></section>
   <div id="threads-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comment threads" aria-controls="threads" tabindex="0"></div>
   <aside id="threads" aria-label="Comment threads"></aside>

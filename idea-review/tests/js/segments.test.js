@@ -112,3 +112,22 @@ test("splitThreads moves a thread to the other list when its status flips", () =
   thread.status = "open";
   assert.deepStrictEqual(Segments.splitThreads([thread]).resolved, []);
 });
+
+test("markUnitsChanged marks a touched unit whole and leaves other changes alone", () => {
+  const unit = { start: 10, end: 20 };
+  const result = Segments.markUnitsChanged(
+    { added: [{ start: 14, end: 16 }, { start: 30, end: 33 }], removed: [{ at: 12, text: "old" }, { at: 40, text: "gone" }] },
+    [unit]
+  );
+  assert.deepStrictEqual(result.added, [{ start: 14, end: 16 }, { start: 30, end: 33 }, { start: 10, end: 20 }]);
+  assert.deepStrictEqual(result.removed, [{ at: 10, text: "old" }, { at: 40, text: "gone" }]);
+});
+
+test("markUnitsChanged marks a unit changed by a removal alone and ignores neighbours", () => {
+  const unit = { start: 10, end: 20 };
+  const removalOnly = Segments.markUnitsChanged({ added: [], removed: [{ at: 15, text: "x" }] }, [unit]);
+  assert.deepStrictEqual(removalOnly.added, [{ start: 10, end: 20 }]);
+  const neighbours = Segments.markUnitsChanged({ added: [{ start: 5, end: 10 }, { start: 20, end: 25 }], removed: [{ at: 10, text: "a" }, { at: 20, text: "b" }] }, [unit]);
+  assert.deepStrictEqual(neighbours.added, [{ start: 5, end: 10 }, { start: 20, end: 25 }]);
+  assert.deepStrictEqual(neighbours.removed, [{ at: 10, text: "a" }, { at: 20, text: "b" }]);
+});

@@ -28,9 +28,23 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
+KATEX_ROUTE_PREFIX = "/vendor/katex/"
+KATEX_DIRECTORY = os.path.join(WEB_DIRECTORY, "vendor", "katex")
+KATEX_CONTENT_TYPES = {
+    ".css": "text/css; charset=utf-8",
+    ".woff2": "font/woff2",
+}
+
+FONTS_ROUTE_PREFIX = "/vendor/fonts/"
+FONTS_DIRECTORY = os.path.join(WEB_DIRECTORY, "vendor", "fonts")
+FONT_CONTENT_TYPES = {
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
+
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -118,6 +132,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     # ---- routing -----------------------------------------------------------------
 
+    def _send_vendor_file(self, directory, content_types, relative_path):
+        content_type = content_types.get(os.path.splitext(relative_path)[1])
+        full_path = os.path.realpath(os.path.join(directory, relative_path))
+        inside = full_path.startswith(os.path.realpath(directory) + os.sep)
+        if content_type is None or not inside or not os.path.isfile(full_path):
+            raise ReviewError("not_found", "No such route", 404)
+        with open(full_path, "rb") as handle:
+            self._send(200, handle.read(), content_type)
+
     def do_GET(self):
         try:
             self._check_origin(is_write=False)
@@ -126,6 +149,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 name, content_type = STATIC_FILES[path]
                 with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
                     self._send(200, handle.read(), content_type)
+            elif path.startswith(KATEX_ROUTE_PREFIX):
+                self._send_vendor_file(KATEX_DIRECTORY, KATEX_CONTENT_TYPES, path[len(KATEX_ROUTE_PREFIX):])
+            elif path.startswith(FONTS_ROUTE_PREFIX):
+                self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
             elif path == "/api/state":
                 since = parse_qs(query).get("since", [None])[0]
                 self._send_json(200, {"ok": True, **self.server.service.browser_state(since)})

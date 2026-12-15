@@ -209,3 +209,95 @@ TAB_CASES.forEach(([name, source, expected, matchesReference]) => {
     }
   });
 });
+
+const MATH_SOURCE = "Cost \\$5 then $x^2$ and\n\n$$\n\\frac{a}{b}\n$$\n\nBad $\\foo{$ end.\n";
+
+function mathNodes(blocks) {
+  return blocks.flatMap((block) => (block.type === "math" ? [block] : blockInlines([block]).filter((node) => node.type === "math")));
+}
+
+test("inline and block equations render as KaTeX with their exact source range", () => {
+  const [inline, block] = mathNodes(Markdown.parse(MATH_SOURCE));
+  assert.strictEqual(MATH_SOURCE.slice(inline.start, inline.end), "$x^2$");
+  assert.strictEqual(inline.display, false);
+  assert.ok(inline.html.includes('class="katex"'));
+  assert.ok(!inline.html.includes("katex-display"));
+  assert.strictEqual(MATH_SOURCE.slice(block.start, block.end), "$$\n\\frac{a}{b}\n$$");
+  assert.strictEqual(block.display, true);
+  assert.ok(block.html.includes("katex-display"));
+});
+
+test("invalid LaTeX renders an error element without throwing", () => {
+  const nodes = mathNodes(Markdown.parse(MATH_SOURCE));
+  assert.strictEqual(nodes.length, 3);
+  assert.ok(nodes[2].html.includes("katex-error"));
+  assert.strictEqual(MATH_SOURCE.slice(nodes[2].start, nodes[2].end), "$\\foo{$");
+});
+
+test("text around an equation keeps anchoring exactly and an escaped dollar stays text", () => {
+  const paragraph = Markdown.parse(MATH_SOURCE)[0];
+  const runs = paragraph.children.filter((node) => node.type === "text");
+  runs.forEach((run) => assert.strictEqual(MATH_SOURCE.substr(run.start, run.text.length), run.text));
+  const shown = runs.map((run) => run.text).join("|");
+  assert.ok(shown.includes("$5 then "));
+  assert.ok(!shown.includes("\\$"));
+  assert.strictEqual(paragraph.children.filter((node) => node.type === "math").length, 1);
+  const after = runs[runs.length - 1];
+  assert.strictEqual(after.text, " and");
+  assert.strictEqual(after.start, MATH_SOURCE.indexOf(" and"));
+});
+
+test("equationRanges lists every equation with its delimiters", () => {
+  const ranges = Markdown.equationRanges(MATH_SOURCE);
+  assert.deepStrictEqual(
+    ranges.map((range) => MATH_SOURCE.slice(range.start, range.end)),
+    ["$x^2$", "$$\n\\frac{a}{b}\n$$", "$\\foo{$"]
+  );
+});
+
+test("a lone escaped dollar sign produces no equation", () => {
+  const source = "Price \\$5 and \\$6.\n";
+  assert.deepStrictEqual(Markdown.equationRanges(source), []);
+  assert.deepStrictEqual(mathNodes(Markdown.parse(source)), []);
+});
+
+test("headings lists every heading with level, plain text and source line", () => {
+  const source = [
+    "# Title",
+    "",
+    "Intro paragraph.",
+    "",
+    "## A **bold** and `code` section",
+    "",
+    "```md",
+    "# not a heading",
+    "```",
+    "",
+    "### Deep [link](http://x.example) *em*",
+    "",
+    "Setext heading",
+    "--------------",
+    "",
+    "Setext top",
+    "==========",
+    "",
+    "> ## Quoted heading",
+    "",
+    "###### Last",
+    "",
+  ].join("\n");
+  assert.deepStrictEqual(Markdown.headings(source), [
+    { level: 1, text: "Title", line: 1 },
+    { level: 2, text: "A bold and code section", line: 5 },
+    { level: 3, text: "Deep link em", line: 11 },
+    { level: 2, text: "Setext heading", line: 13 },
+    { level: 1, text: "Setext top", line: 16 },
+    { level: 2, text: "Quoted heading", line: 19 },
+    { level: 6, text: "Last", line: 21 },
+  ]);
+});
+
+test("headings is empty for a document without headings", () => {
+  assert.deepStrictEqual(Markdown.headings("Just text.\n\n```\n# fenced\n```\n\n- list\n"), []);
+  assert.deepStrictEqual(Markdown.headings(""), []);
+});

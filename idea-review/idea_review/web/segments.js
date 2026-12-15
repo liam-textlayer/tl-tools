@@ -40,6 +40,22 @@
     return { added: added, removed: removed };
   }
 
+  /** Make each unit (a source range) that a change touches changed as a whole: it becomes one added
+      range, and removed text inside it moves to the unit's start. */
+  function markUnitsChanged(changes, units) {
+    var added = changes.added.slice();
+    var removed = changes.removed.map(function (item) { return { at: item.at, text: item.text }; });
+    units.forEach(function (unit) {
+      var addedInside = changes.added.some(function (range) { return range.start < unit.end && range.end > unit.start; });
+      var removedInside = removed.filter(function (item) { return item.at > unit.start && item.at < unit.end; });
+      if (addedInside || removedInside.length) {
+        added.push({ start: unit.start, end: unit.end });
+        removedInside.forEach(function (item) { item.at = unit.start; });
+      }
+    });
+    return { added: added, removed: removed };
+  }
+
   /** Cut one line into pieces at every mark boundary; removed text is inserted at its offset. */
   function buildPieces(line, marks, removed) {
     var cuts = [line.start, line.end];
@@ -94,7 +110,7 @@
     };
   }
 
-  var api = { splitLines: splitLines, changesFromSegments: changesFromSegments, buildPieces: buildPieces, splitThreads: splitThreads };
+  var api = { splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

@@ -148,6 +148,9 @@
       if (!span || !docEl.contains(span)) {
         return null;
       }
+      if (span.dataset.atomic !== undefined) {
+        return isEnd ? spanEnd(span) : spanStart(span);
+      }
       if (span.dataset.end !== undefined) {
         return offset === 0 ? spanStart(span) : spanEnd(span);
       }
@@ -161,6 +164,9 @@
       if (where < 0) {
         return isEnd && index > 0 ? spanEnd(spans[index - 1]) : spanStart(spans[index]);
       }
+      if (where === 0 && spans[index].dataset.atomic !== undefined) {
+        return isEnd ? spanEnd(spans[index]) : spanStart(spans[index]);
+      }
       if (where === 0) {
         return offset === 0 ? spanStart(spans[index]) : spanEnd(spans[index]);
       }
@@ -172,6 +178,10 @@
     var spans = markerSpans().filter(function (span) { return span.dataset.start !== undefined; });
     for (var index = 0; index < spans.length; index++) {
       if (offset >= spanStart(spans[index]) && offset <= spanEnd(spans[index])) {
+        if (spans[index].dataset.atomic !== undefined) {
+          var siblings = Array.prototype.indexOf.call(spans[index].parentNode.childNodes, spans[index]);
+          return { node: spans[index].parentNode, offset: offset > spanStart(spans[index]) ? siblings + 1 : siblings };
+        }
         var inside = spans[index].dataset.end !== undefined ? (offset > spanStart(spans[index]) ? spans[index].textContent.length : 0) : offset - spanStart(spans[index]);
         return { node: spans[index].firstChild, offset: inside };
       }
@@ -279,8 +289,35 @@
     parent.append(span);
   }
 
+  /* An equation is one atomic span covering its whole source range, so any selection touching it
+     maps to that full range. */
+  function equationElement(node, context) {
+    var marks = context.marks.filter(function (mark) { return mark.start < node.end && mark.end > node.start; });
+    var ids = marks.filter(function (mark) { return mark.thread; }).map(function (mark) { return mark.thread; });
+    var classes = ["math", node.display ? "math-block" : "math-inline"].concat(marks.map(function (mark) { return mark.cls; }));
+    var element = el(node.display ? "div" : "span", {
+      class: classes.join(" "),
+      "data-start": String(node.start),
+      "data-end": String(node.end),
+      "data-atomic": "",
+    });
+    if (node.html === null) {
+      element.textContent = node.source;
+    } else {
+      element.innerHTML = node.html;
+    }
+    if (ids.length) {
+      element.setAttribute("data-threads", ids.join(" "));
+    }
+    return element;
+  }
+
   function appendInline(parent, nodes, context) {
     nodes.forEach(function (node) {
+      if (node.type === "math") {
+        parent.append(equationElement(node, context));
+        return;
+      }
       if (node.type === "text") {
         appendRun(parent, node, context);
         return;
@@ -365,6 +402,8 @@
           list.append(entry);
         });
         parent.append(list);
+      } else if (block.type === "math") {
+        parent.append(equationElement(block, context));
       } else if (block.type === "table") {
         appendTable(parent, block, context);
       } else if (block.type === "footnoteDefinition") {
@@ -417,7 +456,7 @@
     var content = data.file.content;
     var lines = Segments.splitLines(content);
     var kinds = Markdown.lineKinds(lines.map(function (line) { return line.text; }));
-    var changes = Segments.changesFromSegments(data.diff ? data.diff.segments : []);
+    var changes = Segments.markUnitsChanged(Segments.changesFromSegments(data.diff ? data.diff.segments : []), equationRanges(content));
     var lastEnd = lines[lines.length - 1].end;
     var removed = state.showRemoved
       ? changes.removed.map(function (item) { return { at: Math.min(item.at, lastEnd), text: item.text }; })
@@ -437,6 +476,14 @@
       sourceFragment.append(row);
     });
     docEl.append(sourceFragment);
+  }
+
+  function equationRanges(content) {
+    try {
+      return Markdown.equationRanges(content);
+    } catch (error) {
+      return [];
+    }
   }
 
   function describePosition(thread) {
@@ -638,6 +685,7 @@
     renderThreads(data);
 
     docEl.scrollTop = documentScroll;
+    renderToc(data);
     threadsEl.scrollTop = threadScroll;
     resolvedListEl.scrollTop = resolvedScroll;
     if (focusKey) {
@@ -747,6 +795,153 @@
   });
 
   poll();
+  /* ---- table of contents ------------------------------------------------------- */
+
+  var TOC_OPEN_KEY = "idea-review.tocOpen";
+  var TOC_ACTIVE_OFFSET = 8;
+  var tocEl = $("toc");
+  var tocToggleEl = $("toc-toggle");
+  var tocHeadings = [];
+  var tocLinks = [];
+  var tocActive = -1;
+  var tocPinned = false;
+  var tocFrame = 0;
+  var tocOpen = loadTocOpen();
+
+  function loadTocOpen() {
+    try {
+      return window.localStorage.getItem(TOC_OPEN_KEY) !== "false";
+    } catch (error) {
+      return true;
+    }
+  }
+
+  function setTocOpen(open) {
+    tocOpen = open;
+    docEl.parentNode.classList.toggle("toc-closed", !open);
+    tocToggleEl.setAttribute("aria-pressed", String(open));
+    try {
+      window.localStorage.setItem(TOC_OPEN_KEY, String(open));
+    } catch (error) {
+      /* storage unavailable: the state lasts for this page only */
+    }
+  }
+
+  function documentHeadings(data) {
+    if (!data.file.ok) {
+      return [];
+    }
+    try {
+      return Markdown.headings(data.file.content);
+    } catch (error) {
+      return [];
+    }
+  }
+
+  /* The element in the document that marks the top of a heading's section. */
+  function headingTarget(index) {
+    if (state.showChanges) {
+      return docEl.querySelector('[data-line="' + tocHeadings[index].line + '"]');
+    }
+    return docEl.querySelectorAll("h1, h2, h3, h4, h5, h6")[index] || null;
+  }
+
+  function setTocActive(index) {
+    if (index === tocActive) {
+      return;
+    }
+    if (tocLinks[tocActive]) {
+      tocLinks[tocActive].classList.remove("active");
+      tocLinks[tocActive].removeAttribute("aria-current");
+    }
+    tocActive = index;
+    var link = tocLinks[index];
+    if (!link) {
+      return;
+    }
+    link.classList.add("active");
+    link.setAttribute("aria-current", "location");
+    var linkTop = link.offsetTop;
+    if (linkTop < tocEl.scrollTop || linkTop + link.offsetHeight > tocEl.scrollTop + tocEl.clientHeight) {
+      tocEl.scrollTop = linkTop - tocEl.clientHeight / 2;
+    }
+  }
+
+  /* The current section is the last heading at or above the top of the document pane. */
+  function updateTocActive() {
+    tocFrame = 0;
+    if (tocPinned || !tocHeadings.length) {
+      return;
+    }
+    var limit = docEl.getBoundingClientRect().top + TOC_ACTIVE_OFFSET;
+    var current = 0;
+    for (var index = 0; index < tocHeadings.length; index++) {
+      var target = headingTarget(index);
+      if (target && target.getBoundingClientRect().top <= limit) {
+        current = index;
+      }
+    }
+    setTocActive(current);
+  }
+
+  function scheduleTocActive() {
+    if (!tocFrame) {
+      tocFrame = requestAnimationFrame(updateTocActive);
+    }
+  }
+
+  function goToHeading(index) {
+    var target = headingTarget(index);
+    if (!target) {
+      return;
+    }
+    tocPinned = true;
+    docEl.scrollTop += target.getBoundingClientRect().top - docEl.getBoundingClientRect().top;
+    setTocActive(index);
+  }
+
+  function renderToc(data) {
+    var scroll = tocEl.scrollTop;
+    tocHeadings = documentHeadings(data);
+    tocLinks = [];
+    tocActive = -1;
+    if (!tocHeadings.length) {
+      tocEl.replaceChildren(el("p", { id: "toc-empty", text: "No headings" }));
+      return;
+    }
+    var list = el("ol", { id: "toc-list" });
+    tocHeadings.forEach(function (heading, index) {
+      var link = el("a", { href: "#", text: heading.text || "(untitled)", title: heading.text });
+      link.addEventListener("click", function (event) {
+        event.preventDefault();
+        goToHeading(index);
+      });
+      tocLinks.push(link);
+      list.append(el("li", { class: "level-" + heading.level }, link));
+    });
+    tocEl.replaceChildren(list);
+    tocEl.scrollTop = scroll;
+    tocPinned = false;
+    updateTocActive();
+  }
+
+  ["wheel", "touchmove", "keydown", "pointerdown"].forEach(function (name) {
+    docEl.addEventListener(name, function () { tocPinned = false; }, { passive: true });
+  });
+  docEl.addEventListener("scroll", scheduleTocActive, { passive: true });
+
+  tocToggleEl.addEventListener("click", function () { setTocOpen(!tocOpen); });
+  document.addEventListener("keydown", function (event) {
+    var typing = event.target.closest && event.target.closest("input, textarea, select, [contenteditable]");
+    if (event.key.toLowerCase() !== "t" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || typing) {
+      return;
+    }
+    event.preventDefault();
+    setTocOpen(!tocOpen);
+  });
+
+  setTocOpen(tocOpen);
+
   /* ---- resizable threads column ------------------------------------------------ */
 
   var THREADS_WIDTH_KEY = "idea-review.threadsWidth";
