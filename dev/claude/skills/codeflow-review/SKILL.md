@@ -147,6 +147,17 @@ Write `$REVIEW_DIR/review.md`:
    (for example a call now made twice, a removed behaviour, an unguarded edge case, missing
    tests). Keep it high level: a walkthrough, not a line-by-line review. Mention major
    changes the scenarios do not cover.
+4. **Technical review**: write this last, once the sections above are done. It is a deep
+   review, so read the changed files in full (not only the diff) and the code around them.
+   Look at the PR mainly through an architectural lens:
+   - **Design decisions**: each significant choice the PR makes, the realistic alternatives,
+     and the trade-offs. Say which you would question and why.
+   - **Architecture**: module boundaries and layering, coupling and dependency direction,
+     where data and state flow, consistency with the codebase's existing patterns, and what
+     the change makes harder to change or extend later.
+   - **Bugs**: every bug you find, each with its file and line, the concrete input or state
+     that triggers it, and what goes wrong. Put the most severe first. If you found none,
+     say so.
 
 ## 8. Clean up
 
