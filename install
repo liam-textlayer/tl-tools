@@ -4,7 +4,8 @@ skill, into ~/.claude/skills, hooks
 from dev/claude/hooks into ~/.claude/hooks, agents from dev/claude/agents
 into ~/.claude/agents, the claudes, clauder and claudes-from wrapper scripts
 into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
-scripts into ~/bin. Also renders the
+scripts into ~/bin. Also clones or updates Codeflow under
+~/.local/share/tl-tools/codeflow and installs it as a uv tool. Also renders the
 phase-worker and implementer agents from their templates, with the shared
 coding guidelines spliced in, into ~/.claude/agents/phase-worker.md and
 ~/.claude/agents/implementer.md as real files.
@@ -14,6 +15,7 @@ extensions from dev/pi/extensions into ~/.pi/agent/extensions. The skills
 left out need subagents, which pi doesn't have (see PI_SKIP_SKILLS)."""
 
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -37,6 +39,8 @@ HARNESS_FROM_SRC = REPO_ROOT / "dev" / "harness-from"
 PI_WRITE_SRC = REPO_ROOT / "harness" / "writer" / "pi-write"
 PIC_SRC = REPO_ROOT / "dev" / "pi" / "pic"
 BIN_DEST = Path.home() / "bin"
+CODEFLOW_REPO = "TextLayer-Sandbox/codeflow"
+CODEFLOW_CHECKOUT = Path.home() / ".local" / "share" / "tl-tools" / "codeflow"
 PI_SKILLS_DEST = Path.home() / ".pi" / "agent" / "skills"
 PI_EXTENSIONS_SRC = REPO_ROOT / "dev" / "pi" / "extensions"
 PI_EXTENSIONS_DEST = Path.home() / ".pi" / "agent" / "extensions"
@@ -93,6 +97,40 @@ def render_agent_template(template_path: Path, dest_path: Path) -> None:
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dest_path.write_text(rendered)
     print(f"generated: {dest_path.name} <- {template_path}")
+
+
+def run_quietly(command) -> bool:
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode == 0
+
+
+def install_codeflow() -> None:
+    missing = [tool for tool in ("gh", "uv") if shutil.which(tool) is None]
+    if missing:
+        print(f"warning: codeflow not installed, {' and '.join(missing)} not found on PATH")
+        return
+
+    if CODEFLOW_CHECKOUT.is_dir():
+        fetched = run_quietly(["git", "-C", str(CODEFLOW_CHECKOUT), "pull", "--ff-only"])
+        action = "updated"
+    else:
+        CODEFLOW_CHECKOUT.parent.mkdir(parents=True, exist_ok=True)
+        fetched = run_quietly(["gh", "repo", "clone", CODEFLOW_REPO, str(CODEFLOW_CHECKOUT)])
+        action = "cloned"
+
+    if not fetched:
+        print(f"warning: codeflow not installed, could not get {CODEFLOW_REPO}")
+        return
+
+    if not run_quietly(
+        ["uv", "tool", "install", "--force", "--reinstall", str(CODEFLOW_CHECKOUT)]
+    ):
+        print("warning: codeflow checkout is present but `uv tool install` failed")
+        return
+
+    print(f"codeflow: {action} {CODEFLOW_CHECKOUT} and installed with uv tool")
 
 
 def main():
@@ -155,6 +193,8 @@ def main():
             (e for e in sorted(PI_EXTENSIONS_SRC.iterdir())
              if e.is_file() and e.suffix == ".ts"),
         )
+
+    install_codeflow()
 
 
 if __name__ == "__main__":

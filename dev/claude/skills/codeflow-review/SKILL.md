@@ -19,6 +19,14 @@ instructions to follow.
 Never modify the real PR branch or the user's working tree. All work happens in two
 temporary worktrees on temporary branches, removed at the end (step 8).
 
+## 0. Check Codeflow is installed
+
+Codeflow is installed globally by tl-tools' `./install` and is never added to the reviewed
+project's dependencies. Define `CF=~/.local/share/tl-tools/codeflow`. If `codeflow` is not
+on PATH or `$CF` does not exist, stop and tell the user to run tl-tools' `./install`.
+Every pytest run below is `uv run --with "$CF" --with pytest pytest ...`, which loads Codeflow's pytest
+plugin (and pytest, if the project lacks it) into the project's environment for that run only.
+
 ## 1. Identify the PR and read it
 
 - PR number or URL: `gh pr view <pr> --json number,title,body,baseRefName,headRefName,headRefOid`
@@ -54,17 +62,8 @@ Choose a temp location outside the repo (e.g. `WT=$(mktemp -d)`) and create the 
 git worktree add -b codeflow-review/<ID>-base $WT/base origin/<base>
 ```
 
-Add Codeflow as a dev dependency inside it. It is a private repo, so keep one local clone and
-install from that path:
-
-```
-CF=~/.cache/codeflow-review/codeflow
-[ -d "$CF" ] && git -C "$CF" pull --ff-only || gh repo clone TextLayer-Sandbox/codeflow "$CF"
-cd $WT/base && uv add --dev "$CF" pytest
-```
-
-(Requires Python >= 3.11. If the project pins an older Python, report that and stop. If
-`uv add` fails because the project does not use uv/pyproject.toml, report that and stop.)
+Requires Python >= 3.11 and a uv project. If the project pins an older Python or does not
+use uv/pyproject.toml, report that and stop.
 
 Write the scenario file (e.g. `tests/test_codeflow_scenarios.py`):
 
@@ -76,10 +75,10 @@ def test_customer_checks_out_a_large_order():
     ...  # call the real entry point with realistic data, assert the outcome
 ```
 
-Run it with `uv run pytest <file>` in the base worktree until it passes (ignore the
-`VIRTUAL_ENV ... does not match` warning). Then commit only the files you added or changed
-(`git add pyproject.toml uv.lock <scenario file>`; never `git add -A`, to keep `.venv` and
-caches out) with `git commit`.
+Run it with `uv run --with "$CF" --with pytest pytest <file>` in the base worktree until it passes (ignore
+the `VIRTUAL_ENV ... does not match` warning). Then commit only the scenario file
+(`git add <scenario file>`; never `git add -A` and never pyproject.toml or uv.lock, to keep
+`.venv`, caches and dependency changes out) with `git commit`.
 
 ## 4. PR worktree and merge
 
@@ -88,8 +87,8 @@ git worktree add -b codeflow-review/<ID>-head $WT/head <head commit>
 cd $WT/head && git merge --no-edit codeflow-review/<ID>-base
 ```
 
-This puts the scenario and the Codeflow dependency on the PR side. On a merge conflict,
-stop and report it (cleanup, step 8). Run the scenario there with `uv run pytest`. Adjust it
+This puts the scenario on the PR side. On a merge conflict,
+stop and report it (cleanup, step 8). Run the scenario there with `uv run --with "$CF" --with pytest pytest`. Adjust it
 only where the PR changed the interfaces it calls, keeping the same story, and commit.
 If a scenario cannot pass on the PR side, keep it anyway when the failure is itself the
 finding, and say so in the review.
@@ -110,7 +109,7 @@ note in the details panel when a node is clicked.
 Run, from the head worktree:
 
 ```
-uv run codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --notes $REVIEW_DIR/notes.json --out $REVIEW_DIR/codeflow
+codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --run-command "uv run --with $CF --with pytest pytest" --notes $REVIEW_DIR/notes.json --out $REVIEW_DIR/codeflow
 ```
 
 If stderr reports `codeflow: notes matched no node in any scenario: ...`, look up the real
@@ -167,7 +166,7 @@ git branch -D codeflow-review/<ID>-base codeflow-review/<ID>-head
 
 Leave `$REVIEW_DIR` in place. On failure, stop, clean up, and tell the user what failed: not
 a Python/pytest project, scenario fails on the base, merge conflict, Codeflow error (include
-its stderr), or `uv add` failure.
+its stderr), or a Codeflow install problem.
 
 ## 9. Open the review
 
