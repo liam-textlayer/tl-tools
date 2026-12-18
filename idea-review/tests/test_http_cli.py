@@ -244,6 +244,22 @@ class HttpTests(ReviewTestCase):
         big = {"Origin": origin["Origin"], "Content-Type": "application/json", "Content-Length": "999999999"}
         self.assertEqual(self.request("POST", "/_idea-review/api/send", b"", big)[0], 413)
 
+    def test_manual_name_round_trip_through_page_data_and_cli(self):
+        self.assertIsNone(self.cli("list")[1]["name"])
+        status, result = self.post("/_idea-review/api/name", {"name": "  My review  "})
+        self.assertEqual((status, result["name"]), (200, "My review"))
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertEqual(json.loads(data)["session"]["name"], "My review")
+        self.assertEqual(self.cli("list")[1]["name"], "My review")
+        self.assertEqual(self.cli_all_files("list")[1]["names"], {self.file_name: "My review"})
+        status, result = self.post("/_idea-review/api/name", {"name": ""})
+        self.assertEqual((status, result["name"]), (200, None))
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertIsNone(json.loads(data)["session"]["name"])
+        self.assertEqual(self.post("/_idea-review/api/name", {"name": "x" * 201})[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/name", {})[0], 400)
+        self.assertEqual(self.read_file_text(), b"# Title\n\nFirst paragraph here.\n\nSecond paragraph here.\n")
+
     def test_full_review_round_trip_and_stop(self):
         status, payload = self.post("/_idea-review/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
         self.assertEqual(status, 200)
@@ -268,6 +284,37 @@ class HttpTests(ReviewTestCase):
         self.assertEqual(self.post("/_idea-review/api/send", {})[1]["error"]["code"], "session_stopped")
         unchanged = json.loads(self.request("GET", "/_idea-review/api/state?doc=doc.md&since=" + json.loads(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)[2])["token"])[2])
         self.assertTrue(unchanged["unchanged"])
+
+    def test_general_thread_round_trip(self):
+        self.assertEqual(self.post("/_idea-review/api/general-threads", {"body": "  "})[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/general-threads", {"body": "x", "quote": "y"})[0], 400)
+        status, payload = self.post("/_idea-review/api/general-threads", {"body": "Overall, looks good"})
+        self.assertEqual((status, payload["thread_id"]), (200, 1))
+        state = json.loads(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)[2])
+        self.assertEqual(state["draft_count"], 1)
+        self.assertTrue(state["threads"][0]["general"])
+        self.assertIsNone(state["threads"][0]["quote"])
+        self.assertEqual(self.cli("list")[1]["threads"], [])
+        event = self.post("/_idea-review/api/send", {})[1]["event"]
+        self.assertEqual((event["payload"]["messages"][0]["quote"], event["payload"]["messages"][0]["general"]), (None, True))
+        code, result = self.cli("list", "--status", "pending")
+        listed = result["threads"][0]
+        self.assertEqual((listed["general"], listed["quote_preview"], listed["position"]["state"]), (True, None, "general"))
+        self.assertEqual(listed["position"]["start_line"], None)
+        thread = self.cli("show", "1")[1]["thread"]
+        self.assertEqual((thread["general"], thread["quote"]), (True, None))
+        self.assertEqual(self.cli("reply", "1", "Thanks")[0], 0)
+        self.assertEqual(self.cli("list", "--status", "pending")[1]["threads"], [])
+        self.assertEqual(self.post("/_idea-review/api/threads/1/messages", {"body": "more"})[0], 200)
+        self.assertEqual(len(self.cli("list", "--status", "pending")[1]["threads"]), 0)
+        self.assertEqual(self.post("/_idea-review/api/threads/1/resolve", {})[0], 200)
+        self.assertEqual(self.cli("list", "--status", "resolved")[1]["threads"][0]["id"], 1)
+
+    def test_anchored_threads_are_not_general(self):
+        self.post("/_idea-review/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
+        self.post("/_idea-review/api/send", {})
+        listed = self.cli("list")[1]["threads"][0]
+        self.assertEqual((listed["general"], listed["quote_preview"]), (False, "# Title"))
 
 
 class CliTests(ReviewTestCase):

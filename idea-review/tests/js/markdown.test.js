@@ -368,3 +368,16 @@ test("plain and aliased languages are coloured, unknown or missing languages are
   assert.strictEqual(html("extend"), null);
   assert.strictEqual(html(""), null);
 });
+
+test("a chat message renders bold and list items, and an unclosed fence stays inside its own message", () => {
+  const first = Markdown.parse("Some **bold** text\n\n- one\n- two");
+  assert.deepStrictEqual(first.map((block) => block.type), ["paragraph", "list"]);
+  assert.ok(blockInlines(first).some((node) => node.type === "strong"));
+  assert.strictEqual(first[1].items.length, 2);
+
+  const truncated = Markdown.parse("Look:\n\n```js\nconst a = 1;");
+  assert.deepStrictEqual(truncated.map((block) => block.type), ["paragraph", "code"]);
+
+  const next = Markdown.parse("# After\n\n- item");
+  assert.deepStrictEqual(next.map((block) => block.type), ["heading", "list"]);
+});

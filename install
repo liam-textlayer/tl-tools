@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Symlink skills from skills/, plus the idea-review/review-file
-skill, into ~/.claude/skills, hooks
+and idea-review/status-page skills, into ~/.claude/skills, hooks
 from hooks/ into ~/.claude/hooks, agents from agents/
 into ~/.claude/agents, the claudes, clauder and claudes-from wrapper scripts
 into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
@@ -29,6 +29,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent
 SKILLS_SRC = REPO_ROOT / "skills"
 REVIEW_FILE_SKILL_SRC = REPO_ROOT / "idea-review" / "review-file"
+STATUS_PAGE_SKILL_SRC = REPO_ROOT / "idea-review" / "status-page"
 SKILLS_DEST = Path.home() / ".claude" / "skills"
 HOOKS_SRC = REPO_ROOT / "hooks"
 HOOKS_DEST = Path.home() / ".claude" / "hooks"
@@ -184,6 +185,9 @@ def main():
 
     if REVIEW_FILE_SKILL_SRC.is_dir():
         link_entries(SKILLS_SRC, SKILLS_DEST, [REVIEW_FILE_SKILL_SRC])
+
+    if STATUS_PAGE_SKILL_SRC.is_dir():
+        link_entries(SKILLS_SRC, SKILLS_DEST, [STATUS_PAGE_SKILL_SRC])
 
     if HOOKS_SRC.is_dir():
         link_entries(

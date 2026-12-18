@@ -141,3 +141,53 @@ test("parseLineFragment reads one line or an inclusive range and rejects everyth
   assert.strictEqual(Segments.parseLineFragment("#L0"), null);
   assert.strictEqual(Segments.parseLineFragment(""), null);
 });
+
+test("splitThreads lists unresolved threads whose quote is missing apart from the others", () => {
+  const current = { id: 1, status: "open", position: { state: "current", start: 5 } };
+  const general = { id: 2, status: "open", position: { state: "general" } };
+  const gone = { id: 3, status: "open", position: { state: "outdated", reason: "missing" } };
+  const ambiguous = { id: 4, status: "open", position: { state: "outdated", reason: "ambiguous" } };
+  const goneResolved = { id: 5, status: "resolved", position: { state: "outdated", reason: "missing" } };
+  const split = Segments.splitThreads([gone, general, goneResolved, ambiguous, current]);
+  assert.deepStrictEqual(split.open.map((t) => t.id), [1, 2, 4]);
+  assert.deepStrictEqual(split.gone.map((t) => t.id), [3]);
+  assert.deepStrictEqual(split.resolved.map((t) => t.id), [5]);
+});
+
+test("clampSize keeps a size inside the range and lets the minimum win when the range is inverted", () => {
+  assert.strictEqual(Segments.clampSize(300.4, 40, 600), 300);
+  assert.strictEqual(Segments.clampSize(10, 40, 600), 40);
+  assert.strictEqual(Segments.clampSize(900, 40, 600), 600);
+  assert.strictEqual(Segments.clampSize(100, 40, 20), 40);
+});
+
+test("claudeStatusLabel maps the recorded state and its age to the header label", () => {
+  const now = 1_000_000;
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 10 }, now), { kind: "working", text: "Claude is working" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 15 * 60 }, now), { kind: "working", text: "Claude is working" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 15 * 60 - 1 }, now), { kind: "stale", text: "Claude may have stopped" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "idle", at: now - 99999 }, now), { kind: "idle", text: "Claude is idle" });
+  assert.strictEqual(Segments.claudeStatusLabel(null, now), null);
+});
+
+test("enterKeyAction maps Ctrl+Shift+Enter to send-all and Ctrl+Enter to save-draft", () => {
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: true }), "send-all");
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: false }), "save-draft");
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: false, shiftKey: true }), null);
+  assert.strictEqual(Segments.enterKeyAction({ key: "a", ctrlKey: true, shiftKey: true }), null);
+});
+
+test("leadingTitle returns the first line's level-1 heading text or null", () => {
+  assert.strictEqual(Segments.leadingTitle("# My session\n\n## Working on"), "My session");
+  assert.strictEqual(Segments.leadingTitle("\n\n# Spaced  \ntext"), "Spaced");
+  assert.strictEqual(Segments.leadingTitle("## Working on"), null);
+  assert.strictEqual(Segments.leadingTitle("text\n# Later"), null);
+  assert.strictEqual(Segments.leadingTitle("#NoSpace"), null);
+});
+
+test("displayName prefers the manual name, then the heading, then the file name", () => {
+  assert.strictEqual(Segments.displayName("A", "B", "f.md"), "A");
+  assert.strictEqual(Segments.displayName(null, "B", "f.md"), "B");
+  assert.strictEqual(Segments.displayName(null, null, "f.md"), "f.md");
+  assert.strictEqual(Segments.displayName("", "B", "f.md"), "B");
+});

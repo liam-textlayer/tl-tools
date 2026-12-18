@@ -10,8 +10,9 @@
 <body>
 <header id="bar">
   <div class="title">
-    <strong id="file-name">Loading…</strong>
+    <strong id="file-name" title="Rename">Loading…</strong>
     <span id="session-state" class="badge"></span>
+    <span id="claude-status" class="claude-status" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="claude-status-text"></span></span>
   </div>
   <div id="diff-summary" class="summary" aria-live="polite"></div>
   <div class="options">
@@ -21,7 +22,7 @@
     <button id="resolved-toggle" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
   </div>
   <div class="actions">
-    <button id="send" type="button" class="primary" disabled>Send</button>
+    <button id="send" type="button" class="primary" title="Send all drafts (Ctrl+Shift+Enter)" disabled>Send</button>
     <button id="commit" type="button" disabled>Commit</button>
     <button id="stop" type="button" class="danger" disabled>Stop</button>
   </div>
@@ -33,6 +34,19 @@
   <div id="threads-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comment threads" aria-controls="threads" tabindex="0"></div>
   <aside id="threads" aria-label="Comment threads"></aside>
 </main>
+<aside id="session-panel" aria-label="Claude Code session" hidden>
+  <div id="session-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize session drawer" aria-controls="session-panel" tabindex="0"></div>
+  <div class="panel-head">
+    <strong>Session</strong>
+    <span id="session-cost" class="session-cost"></span>
+    <span id="session-note" class="session-note"></span>
+    <button id="session-toggle" type="button" aria-expanded="true" aria-controls="session-body">Hide</button>
+  </div>
+  <div id="session-body">
+    <section aria-label="Conversation"><h2>Conversation</h2><div id="session-conversation"></div></section>
+    <section aria-label="Activity"><h2>Activity</h2><div id="session-activity"></div></section>
+  </div>
+</aside>
 <aside id="resolved-panel" aria-label="Resolved threads" hidden>
   <div class="panel-head">
     <strong>Resolved</strong>

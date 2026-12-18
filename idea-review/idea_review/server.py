@@ -19,10 +19,13 @@ from urllib.parse import parse_qs, quote, unquote
 from .errors import ReviewError
 from .files import STATE_DIRECTORY, read_review_file, real_root, resolve_review_path
 from .service import ReviewService
+from .session_cost import SessionCostReader
+from .session_log import SessionLogReader
 from .store import ReviewStore
 
 APP_ROUTE_PREFIX = "/_idea-review"
 DOCUMENT_SUFFIX = ".md"
+CLAUDE_STATE_FILE = "claude-state.json"
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY_BYTES = 256 * 1024
@@ -250,6 +253,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
             elif path.startswith(FILES_ROUTE_PREFIX):
                 self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):], query)
+            elif path == APP_ROUTE_PREFIX + "/api/session":
+                self._send_json(200, self.server.session_payload())
             elif path == APP_ROUTE_PREFIX + "/api/state":
                 since = parse_qs(query).get("since", [None])[0]
                 self._send_json(200, {"ok": True, **self._document_service(query).browser_state(since)})
@@ -279,12 +284,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path == "/api/threads":
             fields = _require_fields(body, {"start": int, "end": int, "quote": str, "body": str})
             return service.human_new_thread(fields["start"], fields["end"], fields["quote"], fields["body"])
+        if path == "/api/general-threads":
+            fields = _require_fields(body, {"body": str})
+            return service.human_new_general_thread(fields["body"])
         if path == "/api/send":
             _require_fields(body, {})
             return service.send()
         if path == "/api/commit":
             fields = _require_fields(body, {"sha": str})
             return service.commit(fields["sha"])
+        if path == "/api/name":
+            fields = _require_fields(body, {"name": str})
+            return service.set_name(fields["name"])
         if path == "/api/stop":
             _require_fields(body, {})
             return service.stop()
@@ -306,9 +317,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
 class ReviewServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, service):
+    def __init__(self, port, service, transcript_path=None):
         super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
         self.service = service
+        self._session_log = SessionLogReader(transcript_path) if transcript_path else None
+        self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
+        self._session_id = os.path.splitext(os.path.basename(transcript_path))[0] if transcript_path else None
         self._document_services = {service.file: service}
         self._document_services_lock = threading.Lock()
 
@@ -318,6 +332,24 @@ class ReviewServer(ThreadingHTTPServer):
             if file not in self._document_services:
                 self._document_services[file] = ReviewService(self.service.root, file)
             return self._document_services[file]
+
+    def claude_state(self):
+        """The {"state", "at"} object in the root's claude-state.json, or None when it is missing or unreadable."""
+        try:
+            with open(os.path.join(real_root(self.service.root), CLAUDE_STATE_FILE), encoding="utf-8") as handle:
+                recorded = json.load(handle)
+            if recorded["state"] in ("working", "idle") and isinstance(recorded["at"], (int, float)):
+                return {"state": recorded["state"], "at": recorded["at"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def session_payload(self):
+        """Whether Claude is working or idle, plus the Claude Code session shown beside the page when one was given to serve."""
+        claude_state = self.claude_state()
+        if self._session_log is None:
+            return {"ok": True, "enabled": False, "claudeState": claude_state}
+        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, "cost": self._session_cost.read(), **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

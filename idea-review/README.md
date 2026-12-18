@@ -5,7 +5,7 @@ The tool never writes the reviewed file.
 
 ## Start
 
-    ./idea-review serve docs/plan.md [--root DIR] [--port N] [--resume] [--open]
+    ./idea-review serve docs/plan.md [--root DIR] [--port N] [--resume] [--open] [--transcript LOG.jsonl]
 
 The server listens on `127.0.0.1` only (no authentication) and prints its URL. State lives in
 `<root>/.idea-review/<file>.db` (SQLite), one database per file, with the file's folders kept
@@ -34,11 +34,15 @@ touched. To keep an existing session, move it by hand:
 
 ## Human (browser)
 
-The document is shown as readable Markdown with the discussion beside it. Select any passage,
+The document is shown as readable Markdown with the discussion beside it. Text between `$…$` or `$$…$$` renders as a math formula (KaTeX), so a literal dollar sign must be written `\$`. When the file starts with a `#` heading, the header and browser tab show that heading's text instead of the file name; click the name to rename the session by hand (the name is kept in the review database, a blank name clears it, and a manual name wins over the heading); when the server was started with `--transcript`, the open rename field also shows the Claude Code session ID (the log's file name) with a **Copy** button. Select any passage,
 press **Comment**, and write a draft; the comment is anchored to the exact text of the file
 (including emoji and other non-ASCII text), even when the selection crosses formatting. Drafts,
-including replies, are private until **Send**. Threads can be resolved and reopened. Clicking a
-highlight or a thread's quote jumps between the two. **Show changes** switches the document to its
+including replies, are private until **Send**; Ctrl+Enter saves the draft being typed and
+Ctrl+Shift+Enter saves it and then sends all drafts. Threads can be resolved and reopened. Clicking a
+highlight or a thread's quote jumps between the two. The message box at the top of the discussion
+panel starts a general thread that is not tied to any passage; it works like any other thread. A thread whose
+quote is no longer in the file is listed under **No longer on the page** and can still be replied to and
+resolved. **Show changes** switches the document to its
 Markdown source with live word changes against the latest accepted version (added words
 highlighted, removed words struck through) and thread line numbers; selecting and commenting work
 there too. **Commit** accepts the file as it is now as a new version (the initial file is the
@@ -57,6 +61,10 @@ stderr as `{"ok": false, "error": {...}}`. Exit codes: 0 ok, 1 failure, 2 usage,
     idea-review reply --file FILE THREAD_ID MESSAGE
     idea-review new FILE L1 L2 MESSAGE        # inclusive 1-based lines
     idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none]
+
+A general thread (started from the message box) has `"general": true`, `"quote"` (`"quote_preview"` in `list`)
+`null` and a `position` of `{"state": "general", "start_line": null, "end_line": null}`; every other thread has
+`"general": false`. Answer it with `reply` like any other thread.
 
 `pending` (the default) lists open threads whose last sent message is the human's. Every listed
 thread names its `file`; without `--file`, `sessions` also maps each file to its session state.
@@ -102,6 +110,62 @@ extensions, checked in as `idea_review/web/vendor/markdown-lib.js`. After changi
 `build/` or the dependency versions, rebuild it (Node required):
 
     npm install && npm run build
+
+## Status page
+
+`/status-page` (a skill) turns a Claude Code session into a conversation through one Markdown page,
+`<cwd>/.status-page/STATUS.md`, that Claude keeps rewriting with the sections `Working on`, `Right now`,
+`Needs your input` and `Recently settled`. The page is served by this tool; comment on it as above
+and the terminal keeps working as usual.
+
+The skill passes `--transcript` the session log recorded in the session's marker, so the page
+shows the conversation and recent activity beside it.
+
+Four hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
+has linked them into `~/.claude/hooks`); they do nothing in a session that has not run `/status-page`.
+The Stop hook blocks the end of a turn until the page has been rewritten and every pending comment is
+answered, and allows stopping when idea-review cannot be reached. The hooks also keep
+`claude-state.json` (`{"state": "working" or "idle", "at": epoch seconds}`) beside the page, and the page
+header shows a spinner and "Claude is working" or "Claude is idle" from it; a `working` state older than
+15 minutes shows "Claude may have stopped".
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Skill",
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/mark-status-page-active.sh" }]
+      },
+      {
+        "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/mark-status-page-working.sh" }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/record-status-page-prompt.sh" }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/require-status-page-update.sh" }]
+      }
+    ]
+  }
+}
+```
+
+### Session panel
+
+`serve --transcript PATH` takes a Claude Code session log (JSONL) and shows a collapsible **Session** panel
+under the page, refreshed every 3 seconds; without the option there is no panel. **Conversation** lists the
+user's typed messages and Claude's text replies, oldest first, the last 40 (each cut to 2000 characters);
+tool calls and results, system and meta entries, injected skill text and side-thread entries are left out.
+**Activity** lists the last 15 steps, newest first, with their time: each tool call as one line (the tool
+name and its main argument, cut to 160 characters) and Claude's reasoning text where the log has it (cut to
+400 characters). Only the last 4 MiB of the log is read. Lines that do not parse are skipped, and a log that
+cannot be read gives empty lists and a note in the panel header. The panel is fed by the read-only route
+`GET /_idea-review/api/session`, which answers `{"enabled": false}` without `--transcript`.
 
 ## Tests
 

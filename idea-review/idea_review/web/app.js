@@ -5,6 +5,7 @@
   "use strict";
 
   var POLL_MILLISECONDS = 1200;
+  var SESSION_POLL_MILLISECONDS = 3000;
   var QUOTE_PREVIEW_CHARS = 240;
 
   var state = {
@@ -599,6 +600,9 @@
 
   function describePosition(thread) {
     var position = thread.position;
+    if (position.state === "general") {
+      return "general";
+    }
     if (position.state === "current" && !state.showChanges) {
       return "";
     }
@@ -617,9 +621,16 @@
     area.value = state.texts[key] || "";
     area.addEventListener("input", function () { state.texts[key] = area.value; });
     area.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" && event.ctrlKey) {
+      var action = Segments.enterKeyAction(event);
+      if (action === "save-draft") {
         event.preventDefault();
         submit();
+      } else if (action === "send-all") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (state.data.session.state === "active") {
+          Promise.resolve(submit()).then(sendAllDrafts);
+        }
       }
     });
     return area;
@@ -649,13 +660,15 @@
     if (thread.status === "resolved") {
       badges.append(el("span", { class: "badge", text: "Resolved" }));
     }
-    var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
     var card = el(
       "article",
       { class: "thread-card" + (thread.id === state.focusedThread ? " focused" : ""), "data-thread": String(thread.id) },
-      badges,
-      el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } })
+      badges
     );
+    if (!thread.general) {
+      var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
+      card.append(el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } }));
+    }
     thread.messages.forEach(function (message) { card.append(renderMessage(message)); });
     if (active) {
       var key = "reply:" + thread.id;
@@ -664,7 +677,7 @@
         if (!area.value.trim()) {
           return;
         }
-        act("/api/threads/" + thread.id + "/messages", { body: area.value }, function () { delete state.texts[key]; });
+        return act("/api/threads/" + thread.id + "/messages", { body: area.value }, function () { delete state.texts[key]; });
       };
       area = textArea(key, "Reply", submitReply);
       card.append(
@@ -697,7 +710,7 @@
         return;
       }
       var body = { start: selection.start, end: selection.end, quote: selection.quote, body: area.value };
-      act("/api/threads", body, function () {
+      return act("/api/threads", body, function () {
         delete state.texts["new"];
         state.composing = false;
         state.selection = null;
@@ -733,18 +746,44 @@
     );
   }
 
+  function renderGeneralComposer() {
+    var area;
+    var submitMessage = function () {
+      if (!area.value.trim()) {
+        return;
+      }
+      return act("/api/general-threads", { body: area.value }, function () { delete state.texts["general"]; });
+    };
+    area = textArea("general", "Message about the page as a whole", submitMessage);
+    return el(
+      "article",
+      { class: "thread-card composer" },
+      el("div", { class: "meta", text: "General message" }),
+      area,
+      el("div", { class: "row" }, el("button", { type: "button", class: "primary", text: "Add draft", onclick: submitMessage }))
+    );
+  }
+
   function renderThreads(data) {
     threadsEl.replaceChildren();
     var active = data.session.state === "active";
     if (state.composing && state.selection && active) {
       threadsEl.append(renderComposer());
     }
+    if (active) {
+      threadsEl.append(renderGeneralComposer());
+    }
     var split = Segments.splitThreads(data.threads);
     var open = split.open;
+    var gone = split.gone;
     var resolved = split.resolved;
     open.forEach(function (thread) { threadsEl.append(renderThread(thread, active)); });
     if (!open.length && !state.composing) {
       threadsEl.append(el("p", { class: "empty", text: "Select text in the document to start a comment." }));
+    }
+    if (gone.length) {
+      threadsEl.append(el("h2", { class: "threads-heading", text: "No longer on the page" }));
+      gone.forEach(function (thread) { threadsEl.append(renderThread(thread, active)); });
     }
     resolvedListEl.replaceChildren();
     resolved.forEach(function (thread) { resolvedListEl.append(renderThread(thread, active)); });
@@ -761,7 +800,12 @@
     var active = data.session.state === "active";
     $("show-changes").setAttribute("aria-pressed", String(state.showChanges));
     $("removed-option").hidden = !state.showChanges;
-    $("file-name").textContent = data.session.file;
+    var title = data.file.ok ? Segments.leadingTitle(data.file.content) : null;
+    var name = Segments.displayName(data.session.name, title, data.session.file);
+    if (!state.renamingSession) {
+      $("file-name").textContent = name;
+    }
+    document.title = Segments.displayName(data.session.name, title, "Idea review");
     var badge = $("session-state");
     badge.textContent = active ? "Active" : "Stopped";
     badge.className = "badge " + (active ? "ok" : "stopped");
@@ -780,6 +824,72 @@
       showBanner("This review is stopped. Restart the server with --resume to accept changes again.", false);
     }
   }
+
+  var claudeSessionId = null;
+
+  function buildSessionIdRow() {
+    var copyButton = el("button", { type: "button", class: "session-id-copy", text: "Copy" });
+    // Keeps focus in the rename field so clicking Copy does not trigger its save-on-blur.
+    copyButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    copyButton.addEventListener("click", function () {
+      navigator.clipboard.writeText(claudeSessionId).then(function () {
+        copyButton.textContent = "Copied";
+        setTimeout(function () { copyButton.textContent = "Copy"; }, 1500);
+      });
+    });
+    return el("div", { class: "session-id-row" },
+      el("span", { text: "Claude Code session ID: " }),
+      el("code", { text: claudeSessionId }),
+      copyButton);
+  }
+
+  function startRename() {
+    if (state.renamingSession || !state.data) {
+      return;
+    }
+    state.renamingSession = true;
+    var nameEl = $("file-name");
+    var input = el("input", { type: "text", class: "rename-input", maxlength: "200" });
+    input.value = state.data.session.name || nameEl.textContent;
+    var idRow = claudeSessionId ? buildSessionIdRow() : null;
+    var finished = false;
+    function finish(save) {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      state.renamingSession = false;
+      input.remove();
+      if (idRow) {
+        idRow.remove();
+      }
+      nameEl.hidden = false;
+      if (save) {
+        act("/api/name", { name: input.value });
+      } else {
+        renderBar(state.data);
+      }
+    }
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", function () { finish(true); });
+    nameEl.hidden = true;
+    nameEl.after(input);
+    if (idRow) {
+      input.after(idRow);
+    }
+    input.focus();
+    input.select();
+  }
+
+  $("file-name").addEventListener("click", startRename);
 
   function renderAll() {
     var data = state.data;
@@ -883,6 +993,19 @@
   });
 
   $("send").addEventListener("click", function () { act("/api/send"); });
+
+  function sendAllDrafts() {
+    if (!$("send").disabled) {
+      act("/api/send");
+    }
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (Segments.enterKeyAction(event) === "send-all") {
+      event.preventDefault();
+      sendAllDrafts();
+    }
+  });
   $("commit").addEventListener("click", function () {
     if (state.data && state.data.file.ok) {
       act("/api/commit", { sha: state.data.file.sha });
@@ -911,6 +1034,211 @@
   });
 
   poll();
+
+  /* ---- Claude Code session panel ---------------------------------------------- */
+
+  var sessionPanelEl = $("session-panel");
+  var sessionBodyEl = $("session-body");
+  var sessionOpen = true;
+
+  function formatClock(iso) {
+    var date = new Date(iso);
+    return isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  /* Each message is parsed on its own, so a truncated message with an open code fence cannot swallow
+     the messages after it; text that fails to parse is shown as plain text. */
+  function markdownBody(className, text) {
+    var body = el("div", { class: className });
+    var fragment = document.createDocumentFragment();
+    try {
+      appendBlocks(fragment, Markdown.parse(text), { content: text, marks: [] });
+    } catch (error) {
+      body.textContent = text;
+      return body;
+    }
+    body.append(fragment);
+    return body;
+  }
+
+  function formatTokens(count) {
+    if (count >= 1e6) {
+      return (count / 1e6).toFixed(1) + "M";
+    }
+    return count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
+  }
+
+  function renderSessionCost(cost) {
+    var costEl = $("session-cost");
+    if (!cost || !cost.tokens) {
+      costEl.textContent = "";
+      costEl.title = "";
+      return;
+    }
+    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + " · " + formatTokens(cost.tokens) + " tokens" + (cost.partial ? " · partial" : "");
+    costEl.title = Object.keys(cost.models).map(function (model) {
+      var item = cost.models[model];
+      return model + ": " + (item.usd === null ? "no price" : "$" + item.usd.toFixed(2)) + ", " + formatTokens(item.tokens) + " tokens (input " + formatTokens(item.input) + ", output " + formatTokens(item.output) + ", cache write " + formatTokens(item.cache_write_5m + item.cache_write_1h) + ", cache read " + formatTokens(item.cache_read) + ")";
+    }).join("\n");
+  }
+
+  function renderSession(payload) {
+    $("session-note").textContent = payload.error || "";
+    renderSessionCost(payload.cost);
+    var conversationEl = $("session-conversation");
+    var activityEl = $("session-activity");
+    var stickToEnd = conversationEl.parentNode.scrollHeight - conversationEl.parentNode.scrollTop - conversationEl.parentNode.clientHeight < 40;
+    conversationEl.replaceChildren.apply(conversationEl, payload.conversation.map(function (message) {
+      return el("div", { class: "session-message " + message.role },
+        el("div", { class: "meta" }, el("strong", { text: message.role === "user" ? "You" : "Claude" }), el("time", { text: formatClock(message.time) })),
+        markdownBody("body markdown", message.text));
+    }));
+    activityEl.replaceChildren.apply(activityEl, payload.activity.map(function (step) {
+      var text = step.kind === "reasoning" ? markdownBody("text markdown", step.text) : el("span", { class: "text", text: step.text });
+      return el("div", { class: "session-step " + step.kind }, el("time", { text: formatClock(step.time) }), text);
+    }));
+    if (stickToEnd) {
+      conversationEl.parentNode.scrollTop = conversationEl.parentNode.scrollHeight;
+    }
+  }
+
+  function renderClaudeStatus(claudeState) {
+    var label = Segments.claudeStatusLabel(claudeState, Date.now() / 1000);
+    var statusEl = $("claude-status");
+    statusEl.hidden = !label;
+    statusEl.className = "claude-status" + (label ? " " + label.kind : "");
+    $("claude-status-text").textContent = label ? label.text : "";
+  }
+
+  function pollSession() {
+    fetch(APP_ROUTE_PREFIX + "/api/session")
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        if (!payload.ok) {
+          return;
+        }
+        renderClaudeStatus(payload.claudeState);
+        claudeSessionId = payload.sessionId || null;
+        if (payload.enabled) {
+          sessionPanelEl.hidden = false;
+          renderSession(payload);
+        }
+      })
+      .catch(function () {})
+      .then(function () { setTimeout(pollSession, SESSION_POLL_MILLISECONDS); });
+  }
+
+  var SESSION_HEIGHT_KEY = "idea-review.sessionHeight";
+  var SESSION_HEIGHT_MAX_FRACTION = 0.85;
+  var SESSION_HEIGHT_STEP = 24;
+  var sessionResizerEl = $("session-resizer");
+  var sessionToggleEl = $("session-toggle");
+  var sessionHeight = null;
+  var sessionResizeFrame = 0;
+
+  function minSessionHeight() {
+    return sessionPanelEl.querySelector(".panel-head").offsetHeight + sessionResizerEl.offsetHeight;
+  }
+
+  function maxSessionHeight() {
+    return Math.round(window.innerHeight * SESSION_HEIGHT_MAX_FRACTION);
+  }
+
+  function setSessionHeight(height) {
+    sessionHeight = Segments.clampSize(height, minSessionHeight(), maxSessionHeight());
+    sessionPanelEl.style.setProperty("--session-height", sessionHeight + "px");
+    sessionResizerEl.setAttribute("aria-valuemin", String(minSessionHeight()));
+    sessionResizerEl.setAttribute("aria-valuemax", String(maxSessionHeight()));
+    sessionResizerEl.setAttribute("aria-valuenow", String(sessionHeight));
+  }
+
+  function loadSessionHeight() {
+    try {
+      var saved = Number(window.localStorage.getItem(SESSION_HEIGHT_KEY));
+      return saved > 0 && isFinite(saved) ? saved : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveSessionHeight() {
+    try {
+      window.localStorage.setItem(SESSION_HEIGHT_KEY, String(sessionHeight));
+    } catch (error) {
+      /* storage unavailable: the height lasts for this page only */
+    }
+  }
+
+  sessionResizerEl.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    var startY = event.clientY;
+    var startHeight = sessionPanelEl.offsetHeight;
+    var pendingHeight = startHeight;
+    sessionResizerEl.setPointerCapture(event.pointerId);
+    sessionResizerEl.classList.add("dragging");
+    document.body.classList.add("resizing-session");
+
+    function onMove(moveEvent) {
+      pendingHeight = startHeight + (startY - moveEvent.clientY);
+      if (!sessionResizeFrame) {
+        sessionResizeFrame = requestAnimationFrame(function () {
+          sessionResizeFrame = 0;
+          setSessionHeight(pendingHeight);
+        });
+      }
+    }
+
+    function onEnd() {
+      sessionResizerEl.removeEventListener("pointermove", onMove);
+      sessionResizerEl.removeEventListener("pointerup", onEnd);
+      sessionResizerEl.removeEventListener("pointercancel", onEnd);
+      cancelAnimationFrame(sessionResizeFrame);
+      sessionResizeFrame = 0;
+      setSessionHeight(pendingHeight);
+      saveSessionHeight();
+      sessionResizerEl.classList.remove("dragging");
+      document.body.classList.remove("resizing-session");
+    }
+
+    sessionResizerEl.addEventListener("pointermove", onMove);
+    sessionResizerEl.addEventListener("pointerup", onEnd);
+    sessionResizerEl.addEventListener("pointercancel", onEnd);
+  });
+
+  sessionResizerEl.addEventListener("keydown", function (event) {
+    var direction = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+    if (!direction) {
+      return;
+    }
+    event.preventDefault();
+    setSessionHeight(sessionPanelEl.offsetHeight + direction * SESSION_HEIGHT_STEP);
+    saveSessionHeight();
+  });
+
+  window.addEventListener("resize", function () {
+    if (sessionHeight !== null) {
+      setSessionHeight(sessionHeight);
+    }
+  });
+
+  sessionToggleEl.addEventListener("click", function () {
+    sessionOpen = !sessionOpen;
+    sessionBodyEl.hidden = !sessionOpen;
+    sessionPanelEl.classList.toggle("collapsed", !sessionOpen);
+    this.textContent = sessionOpen ? "Hide" : "Show";
+    this.setAttribute("aria-expanded", String(sessionOpen));
+  });
+
+  var savedSessionHeight = loadSessionHeight();
+  if (savedSessionHeight !== null) {
+    setSessionHeight(savedSessionHeight);
+  }
+
+  pollSession();
+
   /* ---- table of contents ------------------------------------------------------- */
 
   var TOC_OPEN_KEY = "idea-review.tocOpen";

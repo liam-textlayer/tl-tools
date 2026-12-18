@@ -100,12 +100,16 @@
     return pieces;
   }
 
-  /* Splits threads into open and resolved lists, each ordered by document position (unplaced last), then id. */
+  /* Splits threads into open, gone and resolved lists, each ordered by document position (unplaced last), then id.
+     Gone threads are unresolved threads whose quote is no longer in the file. */
   function splitThreads(threads) {
     var rank = function (thread) { return thread.position.state === "current" ? thread.position.start : Infinity; };
     var sorted = threads.slice().sort(function (a, b) { return rank(a) - rank(b) || a.id - b.id; });
+    var unresolved = sorted.filter(function (thread) { return thread.status !== "resolved"; });
+    var isGone = function (thread) { return thread.position.state === "outdated" && thread.position.reason === "missing"; };
     return {
-      open: sorted.filter(function (thread) { return thread.status !== "resolved"; }),
+      open: unresolved.filter(function (thread) { return !isGone(thread); }),
+      gone: unresolved.filter(isGone),
       resolved: sorted.filter(function (thread) { return thread.status === "resolved"; }),
     };
   }
@@ -127,7 +131,57 @@
     return { start: Math.min(first, last), end: Math.max(first, last) };
   }
 
-  var api = { parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** Limit a size to the range min..max; when the range is inverted the minimum wins. */
+  function clampSize(size, min, max) {
+    return Math.round(Math.max(min, Math.min(max, size)));
+  }
+
+  var STALE_WORKING_SECONDS = 15 * 60;
+
+  /** The header indicator for Claude's recorded state, or null for none; at and now are epoch seconds. */
+  function claudeStatusLabel(claudeState, now) {
+    if (!claudeState) {
+      return null;
+    }
+    if (claudeState.state === "idle") {
+      return { kind: "idle", text: "Claude is idle" };
+    }
+    if (claudeState.state === "working") {
+      if (now - claudeState.at > STALE_WORKING_SECONDS) {
+        return { kind: "stale", text: "Claude may have stopped" };
+      }
+      return { kind: "working", text: "Claude is working" };
+    }
+    return null;
+  }
+
+  /** What an Enter key press asks for: "send-all" for Ctrl+Shift+Enter, "save-draft" for Ctrl+Enter, otherwise null. */
+  function enterKeyAction(event) {
+    if (event.key !== "Enter" || !event.ctrlKey) {
+      return null;
+    }
+    return event.shiftKey ? "send-all" : "save-draft";
+  }
+
+  /** The text of the document's leading level-1 heading (first non-blank line), or null when the document does not start with one. */
+  function leadingTitle(content) {
+    var lines = content.split("\n");
+    for (var index = 0; index < lines.length; index++) {
+      if (lines[index].trim() === "") {
+        continue;
+      }
+      var match = /^# +(\S.*)$/.exec(lines[index].replace(/\r$/, ""));
+      return match ? match[1].trim() : null;
+    }
+    return null;
+  }
+
+  /** The name shown for a session: the manual name, else the leading heading, else the file name. */
+  function displayName(manualName, heading, fileName) {
+    return manualName || heading || fileName;
+  }
+
+  var api = { displayName: displayName, leadingTitle: leadingTitle, enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {
