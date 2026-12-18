@@ -22,9 +22,22 @@ LEGACY_LOCK_TIMEOUT_SECONDS = 1
 LEGACY_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 MAX_MESSAGE_CHARS = 20000
 MAX_NAME_CHARS = 200
+MAX_TASK_CHARS = 500
+TASK_STATES = ("open", "done", "needs_input")
 # A thread about the document as a whole stores an empty quote and line 0; a real quote is never empty.
 GENERAL_QUOTE = ""
 GENERAL_LINE = 0
+
+TASKS_TABLE = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'done', 'needs_input')),
+    position INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS session (
@@ -69,7 +82,7 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
-"""
+""" + TASKS_TABLE
 
 
 def _now():
@@ -93,6 +106,23 @@ def normalize_name(name):
     if len(name) > MAX_NAME_CHARS:
         raise ReviewError("bad_name", "Name is longer than %d characters" % MAX_NAME_CHARS)
     return name or None
+
+
+def validate_task_text(text):
+    """Return the task text trimmed, or raise if it is blank or too long."""
+    if not isinstance(text, str) or not text.strip():
+        raise ReviewError("bad_task", "Task text must not be blank")
+    text = text.strip()
+    if len(text) > MAX_TASK_CHARS:
+        raise ReviewError("bad_task", "Task text is longer than %d characters" % MAX_TASK_CHARS)
+    return text
+
+
+def validate_task_state(state):
+    """Return the task state, or raise if it is not one of TASK_STATES."""
+    if state not in TASK_STATES:
+        raise ReviewError("bad_state", "Task state must be one of: " + ", ".join(TASK_STATES))
+    return state
 
 
 def database_path(root, file):
@@ -245,6 +275,17 @@ class ReviewStore:
             connection.execute("ALTER TABLE session ADD COLUMN name TEXT")
 
     @staticmethod
+    def _task_view(row):
+        return {key: row[key] for key in ("id", "text", "state", "position", "created_at", "updated_at")}
+
+    @staticmethod
+    def _require_task(connection, task_id):
+        row = connection.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise ReviewError("not_found", "No such task: %s" % task_id, 404)
+        return row
+
+    @staticmethod
     def _manual_name(row):
         return row["name"] if "name" in row.keys() else None
 
@@ -303,6 +344,61 @@ class ReviewStore:
         with self._write(require_active=False) as connection:
             self._add_missing_columns(connection)
             connection.execute("UPDATE session SET name = ?", (name,))
+
+    def tasks(self):
+        """Every task in display order; a database from before tasks existed has none."""
+        with self._read() as connection:
+            try:
+                rows = connection.execute("SELECT * FROM tasks ORDER BY position, id").fetchall()
+            except sqlite3.OperationalError as error:
+                if "no such table" not in str(error):
+                    raise
+                return []
+            return [self._task_view(row) for row in rows]
+
+    def add_task(self, text):
+        """Append an open task; returns it."""
+        text = validate_task_text(text)
+        with self._write() as connection:
+            connection.execute(TASKS_TABLE)
+            now = _now()
+            cursor = connection.execute(
+                "INSERT INTO tasks (text, state, position, created_at, updated_at)"
+                " VALUES (?, 'open', (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks), ?, ?)",
+                (text, now, now),
+            )
+            return self._task_view(self._require_task(connection, cursor.lastrowid))
+
+    def set_task_state(self, task_id, state):
+        """Set a task's state; returns the task."""
+        validate_task_state(state)
+        with self._write() as connection:
+            connection.execute(TASKS_TABLE)
+            self._require_task(connection, task_id)
+            connection.execute("UPDATE tasks SET state = ?, updated_at = ? WHERE id = ?", (state, _now(), task_id))
+            return self._task_view(self._require_task(connection, task_id))
+
+    def edit_task(self, task_id, text):
+        """Replace a task's text; returns the task."""
+        text = validate_task_text(text)
+        with self._write() as connection:
+            connection.execute(TASKS_TABLE)
+            self._require_task(connection, task_id)
+            connection.execute("UPDATE tasks SET text = ?, updated_at = ? WHERE id = ?", (text, _now(), task_id))
+            return self._task_view(self._require_task(connection, task_id))
+
+    def clear_task(self, task_id):
+        """Remove one task, whatever its state."""
+        with self._write(require_active=False) as connection:
+            connection.execute(TASKS_TABLE)
+            self._require_task(connection, task_id)
+            connection.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+
+    def clear_done_tasks(self):
+        """Remove every done task; returns how many were removed."""
+        with self._write(require_active=False) as connection:
+            connection.execute(TASKS_TABLE)
+            return connection.execute("DELETE FROM tasks WHERE state = 'done'").rowcount
 
     def latest_version(self):
         with self._read() as connection:

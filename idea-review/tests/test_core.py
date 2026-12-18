@@ -140,6 +140,65 @@ class ThreadFlowTests(ReviewTestCase):
         self.assertEqual(len(self.service.list_threads("open")["threads"]), 1)
 
 
+class TaskTests(ReviewTestCase):
+    def test_tasks_keep_order_and_state_changes(self):
+        first = self.service.agent_add_task("  write code  ")["task"]
+        second = self.service.agent_add_task("test it")["task"]
+        self.assertEqual((first["text"], first["state"], second["position"]), ("write code", "open", 2))
+        self.service.agent_set_task_state(first["id"], "needs_input")
+        self.service.agent_edit_task(second["id"], "test it well")
+        tasks = self.service.list_tasks()["tasks"]
+        self.assertEqual([(t["id"], t["text"], t["state"]) for t in tasks],
+                         [(1, "write code", "needs_input"), (2, "test it well", "open")])
+
+    def test_invalid_input_is_a_clean_error(self):
+        task_id = self.service.agent_add_task("x")["task_id"]
+        for call, code in (
+            (lambda: self.service.agent_set_task_state(task_id, "finished"), "bad_state"),
+            (lambda: self.service.agent_set_task_state(99, "done"), "not_found"),
+            (lambda: self.service.agent_edit_task(99, "y"), "not_found"),
+            (lambda: self.service.agent_edit_task(task_id, "  "), "bad_task"),
+            (lambda: self.service.agent_add_task("x" * 501), "bad_task"),
+            (lambda: self.service.clear_task(99), "not_found"),
+        ):
+            with self.assertRaises(ReviewError) as caught:
+                call()
+            self.assertEqual(caught.exception.code, code)
+
+    def test_clearing_removes_exactly_the_chosen_tasks(self):
+        ids = [self.service.agent_add_task(text)["task_id"] for text in "abcd"]
+        self.service.agent_set_task_state(ids[0], "done")
+        self.service.agent_set_task_state(ids[1], "done")
+        self.service.agent_set_task_state(ids[2], "needs_input")
+        self.service.clear_task(ids[1])
+        self.assertEqual([t["id"] for t in self.service.list_tasks()["tasks"]], [ids[0], ids[2], ids[3]])
+        self.assertEqual(self.service.clear_done_tasks(), {"cleared": 1})
+        self.assertEqual([t["id"] for t in self.service.list_tasks()["tasks"]], [ids[2], ids[3]])
+
+    def test_database_from_before_tasks_gains_the_table_and_keeps_threads(self):
+        self.service.agent_new_thread(1, 1, "kept")
+        path = ReviewStore(self.root, self.file_name).path
+        connection = sqlite3.connect(path)
+        connection.execute("DROP TABLE tasks")
+        connection.commit()
+        connection.close()
+        self.assertEqual(ReviewStore(self.root, self.file_name).tasks(), [])
+        self.assertEqual(self.service.browser_state(None)["tasks"], [])
+        self.open_session()
+        self.service.agent_add_task("after upgrade")
+        self.assertEqual(len(self.service.list_tasks()["tasks"]), 1)
+        self.assertEqual(len(self.service.store.snapshot(include_drafts=False)[1]), 1)
+
+    def test_adding_a_task_upgrades_an_old_database_without_reopening(self):
+        path = ReviewStore(self.root, self.file_name).path
+        connection = sqlite3.connect(path)
+        connection.execute("DROP TABLE tasks")
+        connection.commit()
+        connection.close()
+        self.service.agent_add_task("first")
+        self.assertEqual(self.service.list_tasks()["tasks"][0]["text"], "first")
+
+
 class SchemaMigrationTests(ReviewTestCase):
     def downgrade_to_schema_without_name(self):
         path = ReviewStore(self.root, self.file_name).path

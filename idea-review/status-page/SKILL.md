@@ -21,9 +21,7 @@ If `ROOT/STATUS.md` is missing, create it with a title line and exactly these se
 
     ## Needs your input
 
-    ## Recently settled
-
-Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. When the user has renamed the session in the browser, `idea-review list` reports it as `name`; use that name for the `# ` title line instead of your own, and keep it when you rewrite the page. Fill the sections in from the session so far. `Needs your input` holds numbered questions for the user.
+Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. When the user has renamed the session in the browser, `idea-review list` reports it as `name`; use that name for the `# ` title line instead of your own, and keep it when you rewrite the page. Fill the sections in from the session so far, and add a task (section 5) for each piece of work under way. `Needs your input` holds numbered questions for the user.
 
 ## 2. Start the server
 
@@ -54,7 +52,7 @@ Keep a `CURSOR`. It is opaque text: pass it back unchanged.
 
 - A change to the work: make the change in the work itself, then `IR reply --root ROOT --file STATUS.md THREAD_ID 'what you did'`.
 - A question or disagreement: reply in the thread with your answer, and change nothing unless warranted.
-- An answer to a numbered question under `Needs your input`: move that question, with the answer, to `Recently settled`.
+- An answer to a numbered question under `Needs your input`: remove that question from `Needs your input`, act on the answer, and set its task back to `open` (section 5).
 
 Never resolve, reopen, send, commit, or stop for the human; those are their actions in the browser.
 
@@ -63,8 +61,8 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 - Rewrite `ROOT/STATUS.md` before ending every turn so it matches where the work stands. A Stop hook blocks the turn's end otherwise.
 - Keep the `# <session name>` first line. Keep the name unless the user asks for a new one, and change it when they ask, in the terminal or in a comment. An existing page without a name gets one added the next time you rewrite it.
 - Keep it short: a few lines per section, written for someone glancing at it.
-- `Working on` says what the session is trying to achieve. `Right now` says what you are doing at this moment, or that you are waiting. `Needs your input` lists only questions you cannot proceed without, numbered. `Recently settled` keeps only the latest few decisions, each in one line.
-- When the user answers a question, move it to `Recently settled` and drop the oldest entries beyond the latest few.
+- `Working on` says what the session is trying to achieve. `Right now` says what you are doing at this moment, or that you are waiting. `Needs your input` lists only questions you cannot proceed without, numbered.
+- Keep the task list in step with the work using `IR task ...` (all take `--root ROOT --file STATUS.md`): `IR task add ... 'TEXT'` when a piece of work starts (it prints the task `id`), `IR task set ... ID done` when it is finished, `IR task set ... ID needs_input` when you are blocked on the user (and put the question under `Needs your input`), and `IR task set ... ID open` once they have answered. `IR task edit ... ID 'TEXT'` rewords a task and `IR task list ...` shows them all. Task text may use inline Markdown. Never clear tasks; the user clears them in the browser.
 - Answer every pending comment in its thread before you end a turn.
 - The page renders text between two `$` signs as a math formula, so write a literal dollar sign as `\$` (e.g. `\$10.50`).
 

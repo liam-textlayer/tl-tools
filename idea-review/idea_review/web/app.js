@@ -907,6 +907,7 @@
 
     docEl.scrollTop = documentScroll;
     renderToc(data);
+    renderTasks(data);
     threadsEl.scrollTop = threadScroll;
     resolvedListEl.scrollTop = resolvedScroll;
     if (focusKey) {
@@ -1243,6 +1244,7 @@
 
   var TOC_OPEN_KEY = "idea-review.tocOpen";
   var TOC_ACTIVE_OFFSET = 8;
+  var sidebarEl = $("sidebar");
   var tocEl = $("toc");
   var tocToggleEl = $("toc-toggle");
   var tocHeadings = [];
@@ -1306,8 +1308,8 @@
     link.classList.add("active");
     link.setAttribute("aria-current", "location");
     var linkTop = link.offsetTop;
-    if (linkTop < tocEl.scrollTop || linkTop + link.offsetHeight > tocEl.scrollTop + tocEl.clientHeight) {
-      tocEl.scrollTop = linkTop - tocEl.clientHeight / 2;
+    if (linkTop < sidebarEl.scrollTop || linkTop + link.offsetHeight > sidebarEl.scrollTop + sidebarEl.clientHeight) {
+      sidebarEl.scrollTop = linkTop - sidebarEl.clientHeight / 2;
     }
   }
 
@@ -1345,7 +1347,7 @@
   }
 
   function renderToc(data) {
-    var scroll = tocEl.scrollTop;
+    var scroll = sidebarEl.scrollTop;
     tocHeadings = documentHeadings(data);
     tocLinks = [];
     tocActive = -1;
@@ -1364,9 +1366,46 @@
       list.append(el("li", { class: "level-" + heading.level }, link));
     });
     tocEl.replaceChildren(list);
-    tocEl.scrollTop = scroll;
+    sidebarEl.scrollTop = scroll;
     tocPinned = false;
     updateTocActive();
+  }
+
+  /* ---- tasks ------------------------------------------------------------------- */
+
+  var tasksEl = $("tasks");
+
+  function taskElement(task) {
+    var box = el("input", { type: "checkbox", disabled: "", "aria-label": task.state === "done" ? "Done" : "Not done" });
+    box.checked = task.state === "done";
+    var item = el("li", { class: task.state }, box, markdownBody("task-text markdown", task.text));
+    if (task.state === "needs_input") {
+      item.append(el("span", { class: "needs-you", text: "needs you", title: "Claude is waiting for your input" }));
+    }
+    item.append(
+      el("button", {
+        class: "task-clear",
+        type: "button",
+        title: "Clear this task",
+        "aria-label": "Clear task",
+        onclick: function () { act("/api/tasks/" + task.id + "/clear"); },
+      }, "×")
+    );
+    return item;
+  }
+
+  function renderTasks(data) {
+    var tasks = data.tasks || [];
+    var clearDone = el("button", { type: "button", text: "Clear done", onclick: function () { act("/api/tasks/clear-done"); } });
+    clearDone.disabled = !tasks.some(function (task) { return task.state === "done"; });
+    var head = el("div", { class: "tasks-head" }, el("strong", { text: "Tasks" }), clearDone);
+    if (!tasks.length) {
+      tasksEl.replaceChildren(head, el("p", { id: "tasks-empty", text: "No tasks yet" }));
+      return;
+    }
+    var list = el("ul", { id: "tasks-list" });
+    tasks.forEach(function (task) { list.append(taskElement(task)); });
+    tasksEl.replaceChildren(head, list);
   }
 
   ["wheel", "touchmove", "keydown", "pointerdown"].forEach(function (name) {

@@ -16,7 +16,7 @@
   </div>
   <div id="diff-summary" class="summary" aria-live="polite"></div>
   <div class="options">
-    <button id="toc-toggle" type="button" aria-pressed="true" aria-controls="toc" title="Show or hide contents (T)">Contents</button>
+    <button id="toc-toggle" type="button" aria-pressed="true" aria-controls="sidebar" title="Show or hide contents (T)">Contents</button>
     <button id="show-changes" type="button" aria-pressed="false">Show changes</button>
     <label id="removed-option" hidden><input type="checkbox" id="show-removed" checked> Removed words</label>
     <button id="resolved-toggle" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
@@ -29,7 +29,10 @@
 </header>
 <div id="banner" role="status" aria-live="polite" hidden></div>
 <main>
-  <nav id="toc" aria-label="Table of contents"></nav>
+  <aside id="sidebar" aria-label="Contents and tasks">
+    <nav id="toc" aria-label="Table of contents"></nav>
+    <section id="tasks" aria-label="Tasks"></section>
+  </aside>
   <section id="doc" aria-label="Document" tabindex="0"></section>
   <div id="threads-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comment threads" aria-controls="threads" tabindex="0"></div>
   <aside id="threads" aria-label="Comment threads"></aside>

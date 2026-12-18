@@ -1,4 +1,4 @@
-"""Command line entry point: idea-review serve | list | show | reply | new | wait.
+"""Command line entry point: idea-review serve | list | show | reply | new | wait | task.
 
 Every command prints one JSON document. Successes go to stdout; failures go to stderr as
 {"ok": false, "error": {...}}. Exit codes: 0 success, 1 failure, 2 usage error, 3 wait timeout.
@@ -16,7 +16,7 @@ from .errors import ReviewError
 from .files import read_review_file, real_root, resolve_review_path
 from .server import ReviewServer, serve_forever
 from .service import ReviewService, list_threads_in_all_files, wait_in_all_files
-from .store import ReviewStore
+from .store import TASK_STATES, ReviewStore
 
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
@@ -29,6 +29,10 @@ Agent commands (run from the review root, or pass --root; FILE is relative to th
   idea-review show --file FILE THREAD_ID                              quote, position and full discussion
   idea-review reply --file FILE THREAD_ID MESSAGE                     answer a thread as the agent
   idea-review new FILE L1 L2 MESSAGE                                  start a thread on lines L1-L2 (inclusive, 1-based)
+  idea-review task add --file FILE TEXT                               add an open task to the page's task list
+  idea-review task set --file FILE ID open|done|needs_input           change a task's state
+  idea-review task edit --file FILE ID TEXT                           change a task's text
+  idea-review task list --file FILE                                   every task, in order
   idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none] block until the human sends, commits or stops; every file when --file is omitted
 Every file under the root with a review session is reachable in the browser at its own path (for example /sources/s1.md).
 Press Ctrl-C to stop this server; the review session itself only ends when the human presses Stop.
@@ -95,6 +99,25 @@ def _build_parser():
     new.add_argument("first_line", type=int, metavar="L1")
     new.add_argument("last_line", type=int, metavar="L2")
     new.add_argument("message")
+
+    task = add_command("task", "keep the task list shown beside the page")
+    task_actions = task.add_subparsers(dest="task_command", required=True, parser_class=JsonArgumentParser)
+
+    def add_task_action(name, help_text):
+        sub = task_actions.add_parser(name, help=help_text)
+        sub.add_argument("--root", default=argparse.SUPPRESS, help="review root (default: current directory)")
+        add_file_option(sub)
+        return sub
+
+    task_add = add_task_action("add", "add an open task")
+    task_add.add_argument("text")
+    task_set = add_task_action("set", "set a task's state")
+    task_set.add_argument("task_id", type=int, metavar="ID")
+    task_set.add_argument("state", choices=TASK_STATES)
+    task_edit = add_task_action("edit", "change a task's text")
+    task_edit.add_argument("task_id", type=int, metavar="ID")
+    task_edit.add_argument("text")
+    add_task_action("list", "list every task")
 
     wait = add_command("wait", "wait for send, commit or stop events")
     add_file_option(wait, required=False)
@@ -167,6 +190,16 @@ def _run_all_files(args):
     return EXIT_TIMEOUT if result["status"] == "timeout" else 0
 
 
+def _run_task(service, args):
+    if args.task_command == "add":
+        return service.agent_add_task(args.text)
+    if args.task_command == "set":
+        return service.agent_set_task_state(args.task_id, args.state)
+    if args.task_command == "edit":
+        return service.agent_edit_task(args.task_id, args.text)
+    return service.list_tasks()
+
+
 def _run(args):
     if args.command == "serve":
         return _run_serve(args)
@@ -181,6 +214,8 @@ def _run(args):
         result = service.agent_reply(args.thread_id, args.message)
     elif args.command == "new":
         result = service.agent_new_thread(args.first_line, args.last_line, args.message)
+    elif args.command == "task":
+        result = _run_task(service, args)
     else:
         result = service.wait(_parse_file_cursor(args.after), _parse_wait_timeout(args.timeout))
         _emit({"ok": True, **result})
