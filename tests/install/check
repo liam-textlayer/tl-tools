@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Verifies the result of ./install in the current user's home directory.
+
+Usage: check plain|sidecar. Expected sets are derived from the repo's folders
+and from install's PI_SKIP_SKILLS. Prints PASS/FAIL per item and exits
+non-zero if any item failed."""
+
+import ast
+import runpy
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+HOME = Path.home()
+GUIDELINES_FILE = "coding-guidelines.md"
+RENDERED_AGENTS = ("implementer.md", "phase-worker.md")
+BIN_SCRIPTS = ("clauder", "claudes", "claudes-from", "harness-from", "pi-write", "pic")
+SCRIPTS_WITH_PATH_CONSTANTS = ("claudes", "clauder", "pic")
+PROMPT_FILES_FROM_BIN = (
+    "system-prompts/orchestrator.md",
+    "system-prompts/astra-review.md",
+    "system-prompts/writer.md",
+    "bin/astra-review.py",
+    "bin/pic-extension/claude-helpers.ts",
+)
+
+failures = 0
+
+
+def report(ok: bool, item: str) -> None:
+    global failures
+    if not ok:
+        failures += 1
+    print(f"{'PASS' if ok else 'FAIL'}: {item}")
+
+
+def is_linked_to(link: Path, target: Path) -> bool:
+    return link.is_symlink() and link.resolve() == target.resolve()
+
+
+def check_links(dest: Path, expected: dict) -> None:
+    for name, target in sorted(expected.items()):
+        report(is_linked_to(dest / name, target), f"{dest / name} -> {target}")
+
+
+def check_absent(dest: Path, names) -> None:
+    for name in sorted(names):
+        report(not (dest / name).exists() and not (dest / name).is_symlink(), f"{dest / name} is absent")
+
+
+def read_pi_skip_skills() -> set:
+    tree = ast.parse((REPO_ROOT / "install").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets[0].id == "PI_SKIP_SKILLS":
+            return set(ast.literal_eval(node.value))
+    raise SystemExit("PI_SKIP_SKILLS not found in install")
+
+
+def subdirs(path: Path) -> dict:
+    return {e.name: e for e in sorted(path.iterdir()) if e.is_dir()}
+
+
+def files(path: Path) -> dict:
+    return {e.name: e for e in sorted(path.iterdir()) if e.is_file()}
+
+
+def check_skills() -> None:
+    skills = subdirs(REPO_ROOT / "skills")
+    claude_skills = HOME / ".claude" / "skills"
+    check_links(claude_skills, skills)
+    check_links(claude_skills, {"review-file": REPO_ROOT / "idea-review" / "review-file"})
+
+    skip = read_pi_skip_skills()
+    pi_skills = HOME / ".pi" / "agent" / "skills"
+    check_links(pi_skills, {n: p for n, p in skills.items() if n not in skip})
+    check_absent(pi_skills, skip)
+
+
+def check_hooks_and_extensions() -> None:
+    check_links(HOME / ".claude" / "hooks", files(REPO_ROOT / "hooks"))
+    check_links(HOME / ".pi" / "agent" / "extensions", files(REPO_ROOT / "pi-extensions"))
+
+
+def check_agents() -> None:
+    agents_src = REPO_ROOT / "agents"
+    agents_dest = HOME / ".claude" / "agents"
+    linked = {
+        n: p for n, p in files(agents_src).items()
+        if n.endswith(".md") and n != GUIDELINES_FILE
+    }
+    check_links(agents_dest, linked)
+    check_absent(agents_dest, [GUIDELINES_FILE])
+
+    guidelines = (agents_src / GUIDELINES_FILE).read_text().strip()
+    for name in RENDERED_AGENTS:
+        rendered = agents_dest / name
+        text = rendered.read_text() if rendered.is_file() else ""
+        report(
+            rendered.is_file() and not rendered.is_symlink()
+            and guidelines in text and "{{" not in text,
+            f"{rendered} is a real file with the guidelines spliced in and no placeholder",
+        )
+
+
+def check_bin(mode: str) -> None:
+    bin_src = REPO_ROOT / "bin"
+    check_links(HOME / "bin", {name: bin_src / name for name in BIN_SCRIPTS})
+
+    sidecar = HOME / "bin" / "sidecar"
+    if mode == "sidecar":
+        report(is_linked_to(sidecar, bin_src / "sidecar"), f"{sidecar} -> {bin_src / 'sidecar'}")
+    else:
+        check_absent(HOME / "bin", ["sidecar"])
+
+
+def check_no_dangling_links() -> None:
+    dests = [
+        HOME / ".claude" / "skills", HOME / ".claude" / "hooks", HOME / ".claude" / "agents",
+        HOME / ".pi" / "agent" / "skills", HOME / ".pi" / "agent" / "extensions", HOME / "bin",
+    ]
+    for dest in dests:
+        for entry in sorted(dest.iterdir()):
+            if entry.is_symlink():
+                report(entry.exists(), f"{entry} resolves")
+
+
+def check_prompt_files() -> None:
+    root = (HOME / "bin" / "claudes").resolve().parent.parent
+    for relative in PROMPT_FILES_FROM_BIN:
+        report((root / relative).is_file(), f"{root / relative} exists")
+
+    pi_write_root = (HOME / "bin" / "pi-write").resolve().parent.parent
+    commands = sorted((pi_write_root / "pi-commands").glob("*.md"))
+    report(bool(commands), f"{pi_write_root / 'pi-commands'} has command files")
+    for command in commands:
+        report(command.is_file(), f"{command} exists")
+
+    for script in SCRIPTS_WITH_PATH_CONSTANTS:
+        namespace = runpy.run_path(str(HOME / "bin" / script), run_name="path_constants")
+        constants = {k: v for k, v in namespace.items() if isinstance(v, Path) and v.suffix}
+        report(bool(constants), f"~/bin/{script} defines file path constants")
+        for name, path in sorted(constants.items()):
+            report(path.exists(), f"~/bin/{script} {name} = {path} exists")
+
+
+def main() -> None:
+    if len(sys.argv) != 2 or sys.argv[1] not in ("plain", "sidecar"):
+        raise SystemExit("usage: check plain|sidecar")
+
+    check_skills()
+    check_hooks_and_extensions()
+    check_agents()
+    check_bin(sys.argv[1])
+    check_no_dangling_links()
+    check_prompt_files()
+
+    print(f"\n{failures} check(s) failed" if failures else "\nall checks passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

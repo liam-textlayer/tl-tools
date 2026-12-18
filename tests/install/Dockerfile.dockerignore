@@ -1,0 +1,7 @@
+.git
+**/__pycache__
+**/*.pyc
+**/node_modules
+**/.pytest_cache
+.DS_Store
+idea-review/build
