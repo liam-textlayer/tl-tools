@@ -59,8 +59,11 @@
 
   /* ---- server calls ------------------------------------------------------------ */
 
+  var APP_ROUTE_PREFIX = "/_idea-review";
+  var DOCUMENT_QUERY = "doc=" + encodeURIComponent(decodeURIComponent(location.pathname.slice(1)));
+
   function post(path, body) {
-    return fetch(path, {
+    return fetch(APP_ROUTE_PREFIX + path + "?" + DOCUMENT_QUERY, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
@@ -90,8 +93,8 @@
   }
 
   function refresh(force) {
-    var query = force || !state.token ? "" : "?since=" + encodeURIComponent(state.token);
-    return fetch("/api/state" + query)
+    var since = force || !state.token ? "" : "&since=" + encodeURIComponent(state.token);
+    return fetch(APP_ROUTE_PREFIX + "/api/state?" + DOCUMENT_QUERY + since)
       .then(function (response) { return response.json(); })
       .then(function (payload) {
         if (!payload.ok) {
@@ -332,6 +335,11 @@
       }
       var tag = { code: "code", em: "em", strong: "strong", del: "del", footnoteRef: "sup", link: "span" }[node.type];
       var props = node.type === "link" ? { class: node.image ? "link image" : "link", title: node.href } : {};
+      var target = node.type === "link" && !node.image ? Markdown.linkAttributes(node.href, location.href) : null;
+      if (target) {
+        tag = "a";
+        props = { class: "link", href: target.href, target: target.target, rel: target.rel, title: node.href, draggable: "false" };
+      }
       var wrapper = el(tag, props);
       appendInline(wrapper, node.children, context);
       parent.append(wrapper);
@@ -373,7 +381,7 @@
 
   function iframeElement(block) {
     var path = block.src.split("/").map(encodeURIComponent).join("/");
-    return el("iframe", { class: "embedded-page", src: "/files/" + path, sandbox: "allow-scripts", height: String(block.height) });
+    return el("iframe", { class: "embedded-page", src: APP_ROUTE_PREFIX + "/files/" + path + "?" + DOCUMENT_QUERY, sandbox: "allow-scripts", height: String(block.height) });
   }
 
   function appendBlocks(parent, blocks, context) {
@@ -458,6 +466,7 @@
         return;
       }
       docEl.append(fragment);
+      highlightLineAnchor();
       return;
     }
     var content = data.file.content;
@@ -484,6 +493,55 @@
     });
     docEl.append(sourceFragment);
   }
+
+  /* ---- line anchors (#L5, #L3-L7) ------------------------------------------------ */
+
+  var anchorLines = Segments.parseLineFragment(location.hash);
+  var anchorScrollPending = anchorLines !== null;
+
+  function clearLineAnchor() {
+    Array.prototype.forEach.call(docEl.querySelectorAll(".line-target"), function (node) {
+      node.classList.remove("line-target");
+    });
+  }
+
+  /* Marks the rendered text of the anchored source lines and scrolls to it once per anchor. */
+  function highlightLineAnchor() {
+    clearLineAnchor();
+    if (!anchorLines || !state.data || !state.data.file.ok || state.showChanges) {
+      return;
+    }
+    var content = state.data.file.content;
+    var lines = Segments.splitLines(content);
+    if (anchorLines.end > lines.length) {
+      anchorScrollPending = false;
+      return;
+    }
+    var from = lines[anchorLines.start - 1].start;
+    var to = lines[anchorLines.end - 1].end;
+    var blocks;
+    try {
+      blocks = Markdown.blocksOnLines(content, anchorLines.start, anchorLines.end);
+    } catch (error) {
+      return;
+    }
+    var marked = markerSpans().filter(function (span) {
+      var start = spanStart(span);
+      var end = spanEnd(span);
+      return start < to && end > from && blocks.some(function (block) { return start < block.end && end > block.start; });
+    });
+    marked.forEach(function (span) { span.classList.add("line-target"); });
+    if (anchorScrollPending && marked.length) {
+      anchorScrollPending = false;
+      marked[0].scrollIntoView({ block: "center" });
+    }
+  }
+
+  window.addEventListener("hashchange", function () {
+    anchorLines = Segments.parseLineFragment(location.hash);
+    anchorScrollPending = anchorLines !== null;
+    highlightLineAnchor();
+  });
 
   function equationRanges(content) {
     try {
@@ -761,6 +819,11 @@
   });
 
   docEl.addEventListener("click", function (event) {
+    var link = event.target.closest && event.target.closest("a[href]");
+    if (link && !window.getSelection().isCollapsed) {
+      event.preventDefault();
+      return;
+    }
     var span = event.target.closest && event.target.closest("[data-threads]");
     if (!span || !window.getSelection().isCollapsed) {
       return;

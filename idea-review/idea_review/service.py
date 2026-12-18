@@ -4,6 +4,8 @@ A ReviewService couples one reviewed file with its own database. It composes thr
 (current or outdated positions), enforces which side may do what, and implements event waiting.
 """
 
+import json
+import sqlite3
 import threading
 import time
 
@@ -11,7 +13,7 @@ from . import anchors
 from .diffing import word_diff
 from .errors import ReviewError
 from .files import read_review_file
-from .store import ReviewStore, validate_message
+from .store import ReviewStore, reviewed_files, validate_message
 
 POLL_SECONDS = 0.2
 MAX_WAIT_SECONDS = 3600
@@ -98,6 +100,7 @@ class ReviewService:
             last = view["messages"][-1]
             result.append(
                 {
+                    "file": session["file"],
                     "id": view["id"],
                     "status": view["status"],
                     "pending": view["pending"],
@@ -116,7 +119,11 @@ class ReviewService:
         content, _, _ = self._read_file_or_error(session["file"])
         for thread in threads:
             if thread["id"] == thread_id:
-                return {"session": session["state"], "thread": self._thread_view(content, thread, for_browser=False)}
+                return {
+                    "session": session["state"],
+                    "file": session["file"],
+                    "thread": self._thread_view(content, thread, for_browser=False),
+                }
         raise ReviewError("not_found", "No such thread: %s" % thread_id, 404)
 
     def agent_reply(self, thread_id, message):
@@ -172,7 +179,8 @@ class ReviewService:
                     events.append(dict(stop, replayed=True))
             if events:
                 new_cursor = max([cursor] + [e["id"] for e in events])
-                return {"status": "events", "file": self.file, "session": session_state, "events": events, "cursor": new_cursor}
+                tagged = [dict(e, file=self.file) for e in events]
+                return {"status": "events", "file": self.file, "session": session_state, "events": tagged, "cursor": new_cursor}
             if deadline is None:
                 time.sleep(POLL_SECONDS)
                 continue
@@ -273,3 +281,81 @@ class ReviewService:
 
     def stop(self):
         return {"event": self.store.stop_session()}
+
+
+def list_threads_in_all_files(root, status):
+    """List threads awaiting the agent across every reviewed file under root; each thread names its file."""
+    threads = []
+    sessions = {}
+    for file in reviewed_files(root):
+        try:
+            result = ReviewService(root, file).list_threads(status)
+        except (ReviewError, sqlite3.OperationalError):
+            continue
+        sessions[file] = result["session"]
+        threads.extend(result["threads"])
+    return {"sessions": sessions, "threads": threads}
+
+
+def _parse_all_files_cursor(text):
+    """Decode a cursor from wait_in_all_files into {file: last seen event id}."""
+    try:
+        cursor = json.loads(text)
+    except ValueError:
+        cursor = None
+    valid = isinstance(cursor, dict) and all(
+        isinstance(file, str) and isinstance(seen, int) and not isinstance(seen, bool) and seen >= 0
+        for file, seen in cursor.items()
+    )
+    if not valid:
+        raise ReviewError("bad_cursor", "The --after cursor must be the cursor text returned by an earlier wait over all files")
+    return cursor
+
+
+def wait_in_all_files(root, after, timeout):
+    """Block until any reviewed file under root has events newer than the cursor, or the timeout passes.
+
+    The cursor is JSON text mapping each file to the id of the last event seen in it; files missing
+    from it are read from their first event. With after=None the cursor is the latest event of
+    every file at call time. Events are listed oldest first and each names its file. Stop events
+    are reported when they happen and are not replayed.
+    """
+    if timeout is not None and not 0 <= timeout <= MAX_WAIT_SECONDS:
+        raise ReviewError("bad_timeout", "Timeout must be between 0 and %d seconds" % MAX_WAIT_SECONDS)
+    stores = {}
+
+    def refresh_stores():
+        for file in reviewed_files(root):
+            if file not in stores:
+                stores[file] = ReviewStore(root, file)
+
+    refresh_stores()
+    if after is None:
+        cursor = {}
+        for file, store in stores.items():
+            try:
+                cursor[file] = store.latest_event_id()
+            except (ReviewError, sqlite3.OperationalError):
+                continue
+    else:
+        cursor = _parse_all_files_cursor(after)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        refresh_stores()
+        events = []
+        new_cursor = dict(cursor)
+        for file, store in stores.items():
+            try:
+                file_events = store.events_after(cursor.get(file, 0))
+            except (ReviewError, sqlite3.OperationalError):
+                continue
+            for event in file_events:
+                events.append(dict(event, file=file))
+                new_cursor[file] = max(new_cursor.get(file, 0), event["id"])
+        encoded = json.dumps(new_cursor, sort_keys=True, separators=(",", ":"))
+        if events:
+            events.sort(key=lambda event: (event["created_at"], event["file"], event["id"]))
+            return {"status": "events", "events": events, "cursor": encoded}
+        if deadline is not None and deadline - time.monotonic() <= 0:
+            return {"status": "timeout", "events": [], "cursor": encoded}
+        time.sleep(POLL_SECONDS if deadline is None else max(0, min(POLL_SECONDS, deadline - time.monotonic())))

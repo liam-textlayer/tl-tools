@@ -93,6 +93,18 @@ def database_path(root, file):
     return os.path.join(real_root(root), STATE_DIRECTORY, relative + DATABASE_SUFFIX)
 
 
+def reviewed_files(root):
+    """Sorted paths, relative to root, of every file that has a review database."""
+    state_directory = os.path.join(real_root(root), STATE_DIRECTORY)
+    files = []
+    for directory, _, names in os.walk(state_directory):
+        for name in names:
+            relative = os.path.relpath(os.path.join(directory, name), state_directory)
+            if relative.endswith(DATABASE_SUFFIX) and relative != LEGACY_DATABASE_NAME:
+                files.append(relative[: -len(DATABASE_SUFFIX)])
+    return sorted(files)
+
+
 def _legacy_database_path(root):
     return os.path.join(real_root(root), STATE_DIRECTORY, LEGACY_DATABASE_NAME)
 

@@ -410,7 +410,53 @@
     return found;
   }
 
-  var api = { lineKinds: lineKinds, parse: parse, equationRanges: equationRanges, headings: headings };
+  var LINK_PROTOCOLS = ["http:", "https:"];
+  var BLOCK_CONTAINERS = ["root", "blockquote", "list", "listItem", "footnoteDefinition", "table"];
+
+  /** The leaf blocks (paragraphs, headings, code, table rows, ...) that overlap source lines first..last
+      (1-based, inclusive), in document order, as {type, startLine, endLine, start, end} with file offsets. */
+  function blocksOnLines(content, first, last) {
+    var found = [];
+    function walk(node) {
+      var position = node.position;
+      if (!position || position.start.line > last || position.end.line < first) {
+        return;
+      }
+      if (BLOCK_CONTAINERS.indexOf(node.type) !== -1) {
+        (node.children || []).forEach(walk);
+        return;
+      }
+      found.push({
+        type: node.type,
+        startLine: position.start.line,
+        endLine: position.end.line,
+        start: position.start.offset,
+        end: position.end.offset,
+      });
+    }
+    walk(parseTree(content));
+    return found;
+  }
+
+  /** The anchor attributes for a Markdown link target resolved against the page URL, or null when the
+      target is empty or is not an http(s) or relative URL. */
+  function linkAttributes(href, base) {
+    if (!href) {
+      return null;
+    }
+    var resolved;
+    try {
+      resolved = new URL(href, base);
+    } catch (error) {
+      return null;
+    }
+    if (LINK_PROTOCOLS.indexOf(resolved.protocol) === -1) {
+      return null;
+    }
+    return { href: resolved.href, target: "_blank", rel: "noopener" };
+  }
+
+  var api = { lineKinds: lineKinds, parse: parse, equationRanges: equationRanges, headings: headings, blocksOnLines: blocksOnLines, linkAttributes: linkAttributes };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

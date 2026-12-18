@@ -131,3 +131,13 @@ test("markUnitsChanged marks a unit changed by a removal alone and ignores neigh
   assert.deepStrictEqual(neighbours.added, [{ start: 5, end: 10 }, { start: 20, end: 25 }]);
   assert.deepStrictEqual(neighbours.removed, [{ at: 10, text: "a" }, { at: 20, text: "b" }]);
 });
+
+test("parseLineFragment reads one line or an inclusive range and rejects everything else", () => {
+  assert.deepStrictEqual(Segments.parseLineFragment("#L5"), { start: 5, end: 5 });
+  assert.deepStrictEqual(Segments.parseLineFragment("#L3-L7"), { start: 3, end: 7 });
+  assert.deepStrictEqual(Segments.parseLineFragment("#L7-L3"), { start: 3, end: 7 });
+  assert.strictEqual(Segments.parseLineFragment("#Lx"), null);
+  assert.strictEqual(Segments.parseLineFragment("#foo"), null);
+  assert.strictEqual(Segments.parseLineFragment("#L0"), null);
+  assert.strictEqual(Segments.parseLineFragment(""), null);
+});

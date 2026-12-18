@@ -1,11 +1,11 @@
-@font-face { font-family: "Inter"; src: url("/vendor/fonts/inter-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
-@font-face { font-family: "Source Serif 4"; src: url("/vendor/fonts/source-serif-4-latin-wght-normal.woff2") format("woff2"); font-weight: 200 900; font-style: normal; font-display: swap; }
-@font-face { font-family: "Source Serif 4"; src: url("/vendor/fonts/source-serif-4-latin-wght-italic.woff2") format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("/_idea-review/vendor/fonts/inter-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Source Serif 4"; src: url("/_idea-review/vendor/fonts/source-serif-4-latin-wght-normal.woff2") format("woff2"); font-weight: 200 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Source Serif 4"; src: url("/_idea-review/vendor/fonts/source-serif-4-latin-wght-italic.woff2") format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
 :root {
   color-scheme: dark;
   --bg: #08090b; --fg: #e8eaed; --muted: #9ba4af; --panel: #111317; --border: #23272e;
   --accent: #8ab4ff; --added: #164426; --removed: #531f22; --thread: #54430b; --thread-resolved: #1f2329;
-  --selection: #1f4478; --danger: #ff8f86; --code: #1a1d23;
+  --anchor: #2f2a55; --anchor-edge: #7a6fd6; --selection: #1f4478; --danger: #ff8f86; --code: #1a1d23;
   --bar: #0d0f12; --raised: #171a1f; --raised-hover: #1e2228; --border-strong: #343a44; --success: #7fd69a;
   --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-doc: "Source Serif 4", Charter, "Iowan Old Style", Georgia, serif;
@@ -102,6 +102,7 @@ body.resizing-threads { cursor: col-resize; user-select: none; }
 .line.rule { color: var(--muted); }
 .added { background: var(--added); border-radius: 2px; }
 .removed { background: var(--removed); text-decoration: line-through; white-space: pre-wrap; user-select: none; border-radius: 2px; }
+.line-target { background: var(--anchor); outline: 1px solid var(--anchor-edge); border-radius: 2px; }
 .thread { background: var(--thread); cursor: pointer; border-radius: 2px; }
 .thread.resolved { background: var(--thread-resolved); }
 .thread.focused { outline: 2px solid var(--accent); }

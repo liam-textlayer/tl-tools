@@ -50,6 +50,25 @@ class ReviewTestCase(unittest.TestCase):
         stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
         return completed.returncode, json.loads(stream.strip().splitlines()[-1])
 
+    def cli_all_files(self, *arguments):
+        """Like cli_for, but without --file, so list and wait cover every file under the root."""
+        completed = subprocess.run(
+            [sys.executable, "-I", LAUNCHER, *arguments, "--root", self.root],
+            capture_output=True, text=True, timeout=30,
+        )
+        stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
+        return completed.returncode, json.loads(stream.strip().splitlines()[-1])
+
+    def cli_for(self, file_name, *arguments):
+        """Like cli, but for an explicit --file."""
+        assert arguments[0] in ("list", "show", "reply", "wait")
+        completed = subprocess.run(
+            [sys.executable, "-I", LAUNCHER, *arguments, "--file", file_name, "--root", self.root],
+            capture_output=True, text=True, timeout=30,
+        )
+        stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
+        return completed.returncode, json.loads(stream.strip().splitlines()[-1])
+
     def start_server(self):
         server = ReviewServer(0, self.service)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

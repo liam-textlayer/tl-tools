@@ -1,6 +1,8 @@
 """Loopback-only HTTP server for the review browser.
 
-It serves a fixed set of static files and a small JSON API. Every request must carry a loopback
+It serves every Markdown document under the review root as a review page at the document's own
+path, a fixed set of static files and a small JSON API under APP_ROUTE_PREFIX, which no document
+path can use. Every request must carry a loopback
 Host header; every write must come from the page's own origin and be a strictly validated JSON
 body. No CORS headers are ever sent.
 """
@@ -10,34 +12,40 @@ import mimetypes
 import os
 import re
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 from .errors import ReviewError
-from .files import STATE_DIRECTORY, real_root
+from .files import STATE_DIRECTORY, read_review_file, real_root, resolve_review_path
 from .service import ReviewService
+from .store import ReviewStore
+
+APP_ROUTE_PREFIX = "/_idea-review"
+DOCUMENT_SUFFIX = ".md"
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY_BYTES = 256 * 1024
 LOOPBACK_ADDRESS = "127.0.0.1"
 
+DOCUMENT_PAGE = ("index.html", "text/html; charset=utf-8")
+
 STATIC_FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/vendor/markdown-lib.js": ("vendor/markdown-lib.js", "text/javascript; charset=utf-8"),
-    "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
-    "/segments.js": ("segments.js", "text/javascript; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    APP_ROUTE_PREFIX + "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    APP_ROUTE_PREFIX + "/vendor/markdown-lib.js": ("vendor/markdown-lib.js", "text/javascript; charset=utf-8"),
+    APP_ROUTE_PREFIX + "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
+    APP_ROUTE_PREFIX + "/segments.js": ("segments.js", "text/javascript; charset=utf-8"),
+    APP_ROUTE_PREFIX + "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
-KATEX_ROUTE_PREFIX = "/vendor/katex/"
+KATEX_ROUTE_PREFIX = APP_ROUTE_PREFIX + "/vendor/katex/"
 KATEX_DIRECTORY = os.path.join(WEB_DIRECTORY, "vendor", "katex")
 KATEX_CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".woff2": "font/woff2",
 }
 
-FONTS_ROUTE_PREFIX = "/vendor/fonts/"
+FONTS_ROUTE_PREFIX = APP_ROUTE_PREFIX + "/vendor/fonts/"
 FONTS_DIRECTORY = os.path.join(WEB_DIRECTORY, "vendor", "fonts")
 FONT_CONTENT_TYPES = {
     ".woff2": "font/woff2",
@@ -55,8 +63,8 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 
-FILES_ROUTE_PREFIX = "/files/"
-# Files beside the reviewed document are framed by the review page and run their own inline scripts and styles.
+FILES_ROUTE_PREFIX = APP_ROUTE_PREFIX + "/files/"
+# Files beside a reviewed document are framed by the review page and run their own inline scripts and styles.
 FRAMED_FILE_CONTENT_SECURITY_POLICY = (
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
@@ -150,11 +158,51 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as handle:
             self._send(200, handle.read(), content_type)
 
-    def _send_document_sibling_file(self, relative_path):
-        """Serve a file under the folder holding the reviewed document, for framing in the review page."""
+    def _document_path(self, requested):
+        """Return the root-relative path of the Markdown document named by a URL path or doc parameter.
+
+        Raises 404 for names that are not Markdown documents or do not exist, and 403 for paths
+        that leave the review root or point into its state directory.
+        """
+        if "\0" in requested or requested.startswith("/") or not requested.lower().endswith(DOCUMENT_SUFFIX):
+            raise ReviewError("not_found", "No such document", 404)
+        try:
+            relative = resolve_review_path(self.server.service.root, requested)
+        except ReviewError as error:
+            raise ReviewError(error.code, error.message, 403)
+        if not os.path.isfile(os.path.join(real_root(self.server.service.root), relative)):
+            raise ReviewError("not_found", "No such document: " + requested, 404)
+        return relative
+
+    def _document_service(self, query):
+        document = parse_qs(query).get("doc", [None])[0]
+        if document is None:
+            raise ReviewError("bad_request", "The doc parameter is required")
+        return self.server.service_for(self._document_path(document))
+
+    def _send_document_page(self, url_path):
+        """Serve the review page for a document, starting its review session on first use."""
+        relative = self._document_path(unquote(url_path[1:]))
         root = real_root(self.server.service.root)
-        document_directory = os.path.dirname(os.path.join(root, self.server.service.store.session()["file"]))
-        directory = os.path.realpath(document_directory)
+        store = ReviewStore(root, relative)
+        if os.path.exists(store.path):
+            store.session()
+        else:
+            content, sha = read_review_file(root, relative)
+            store.open_session(content, sha, False)
+        name, content_type = DOCUMENT_PAGE
+        with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
+            self._send(200, handle.read(), content_type)
+
+    def _send_error_page(self, error):
+        self.close_connection = True
+        self._send(error.http_status, ("%d: %s\n" % (error.http_status, error.message)).encode("utf-8"), "text/plain; charset=utf-8")
+
+    def _send_document_sibling_file(self, relative_path, query):
+        """Serve a file under the folder holding the document named by the doc parameter, for framing in the review page."""
+        root = real_root(self.server.service.root)
+        document = self._document_path(parse_qs(query).get("doc", [""])[0])
+        directory = os.path.realpath(os.path.dirname(os.path.join(root, document)))
         requested = unquote(relative_path)
         if "\0" in requested:
             raise ReviewError("not_found", "No such route", 404)
@@ -171,10 +219,27 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as handle:
             self._send(200, handle.read(), content_type, headers)
 
+    def _redirect_to_default_document(self):
+        self.send_response(302)
+        self.send_header("Location", "/" + quote(self.server.service.file))
+        self.send_header("Content-Length", "0")
+        for name, value in SECURITY_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+
     def do_GET(self):
+        path, _, query = self.path.partition("?")
         try:
             self._check_origin(is_write=False)
-            path, _, query = self.path.partition("?")
+            if not path.startswith(APP_ROUTE_PREFIX + "/"):
+                if path == "/":
+                    self._redirect_to_default_document()
+                    return
+                try:
+                    self._send_document_page(path)
+                except ReviewError as error:
+                    self._send_error_page(error)
+                return
             if path in STATIC_FILES:
                 name, content_type = STATIC_FILES[path]
                 with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
@@ -184,10 +249,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             elif path.startswith(FONTS_ROUTE_PREFIX):
                 self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
             elif path.startswith(FILES_ROUTE_PREFIX):
-                self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):])
-            elif path == "/api/state":
+                self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):], query)
+            elif path == APP_ROUTE_PREFIX + "/api/state":
                 since = parse_qs(query).get("since", [None])[0]
-                self._send_json(200, {"ok": True, **self.server.service.browser_state(since)})
+                self._send_json(200, {"ok": True, **self._document_service(query).browser_state(since)})
             else:
                 raise ReviewError("not_found", "No such route", 404)
         except ReviewError as error:
@@ -196,8 +261,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             self._check_origin(is_write=True)
+            path, _, query = self.path.partition("?")
+            if not path.startswith(APP_ROUTE_PREFIX + "/"):
+                raise ReviewError("not_found", "No such route", 404)
             body = self._read_json_body()
-            result = self._route_write(self.path, body)
+            result = self._route_write(self._document_service(query), path[len(APP_ROUTE_PREFIX):], body)
             self._send_json(200, {"ok": True, **result})
         except ReviewError as error:
             self._send_error(error)
@@ -207,8 +275,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _method_not_allowed
 
-    def _route_write(self, path, body):
-        service = self.server.service
+    def _route_write(self, service, path, body):
         if path == "/api/threads":
             fields = _require_fields(body, {"start": int, "end": int, "quote": str, "body": str})
             return service.human_new_thread(fields["start"], fields["end"], fields["quote"], fields["body"])
@@ -242,6 +309,15 @@ class ReviewServer(ThreadingHTTPServer):
     def __init__(self, port, service):
         super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
         self.service = service
+        self._document_services = {service.file: service}
+        self._document_services_lock = threading.Lock()
+
+    def service_for(self, file):
+        """The review service of file, a path relative to the root."""
+        with self._document_services_lock:
+            if file not in self._document_services:
+                self._document_services[file] = ReviewService(self.service.root, file)
+            return self._document_services[file]
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

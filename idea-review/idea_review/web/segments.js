@@ -110,7 +110,24 @@
     };
   }
 
-  var api = { splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  var LINE_FRAGMENT = /^#L(\d+)(?:-L(\d+))?$/;
+
+  /** The 1-based inclusive source line range named by a URL fragment such as "#L5" or "#L3-L7", or null.
+      A reversed range is put in order; line 0 is not a line. */
+  function parseLineFragment(fragment) {
+    var match = LINE_FRAGMENT.exec(fragment || "");
+    if (!match) {
+      return null;
+    }
+    var first = Number(match[1]);
+    var last = match[2] === undefined ? first : Number(match[2]);
+    if (first < 1 || last < 1) {
+      return null;
+    }
+    return { start: Math.min(first, last), end: Math.max(first, last) };
+  }
+
+  var api = { parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

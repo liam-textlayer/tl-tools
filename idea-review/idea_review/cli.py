@@ -15,7 +15,7 @@ import webbrowser
 from .errors import ReviewError
 from .files import read_review_file, real_root, resolve_review_path
 from .server import ReviewServer, serve_forever
-from .service import ReviewService
+from .service import ReviewService, list_threads_in_all_files, wait_in_all_files
 from .store import ReviewStore
 
 EXIT_FAILURE = 1
@@ -25,11 +25,12 @@ DEFAULT_WAIT_SECONDS = 60
 
 USAGE_HINT = """\
 Agent commands (run from the review root, or pass --root; FILE is relative to the root):
-  idea-review list --file FILE [--status pending|open|resolved|all]   threads awaiting the agent (default: pending)
+  idea-review list [--file FILE] [--status pending|open|resolved|all] threads awaiting the agent (default: pending); every file when --file is omitted
   idea-review show --file FILE THREAD_ID                              quote, position and full discussion
   idea-review reply --file FILE THREAD_ID MESSAGE                     answer a thread as the agent
   idea-review new FILE L1 L2 MESSAGE                                  start a thread on lines L1-L2 (inclusive, 1-based)
-  idea-review wait --file FILE [--after EVENT_ID] [--timeout SECONDS|none] block until the human sends, commits or stops
+  idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none] block until the human sends, commits or stops; every file when --file is omitted
+Every file under the root with a review session is reachable in the browser at its own path (for example /sources/s1.md).
 Press Ctrl-C to stop this server; the review session itself only ends when the human presses Stop.
 """
 
@@ -57,7 +58,7 @@ def _parse_wait_timeout(text):
 
 
 def _build_parser():
-    parser = JsonArgumentParser(prog="idea-review", description="Review Markdown files in a local browser, one server and one database per file.")
+    parser = JsonArgumentParser(prog="idea-review", description="Review Markdown files in a local browser, one server for every file under the root, one database per file.")
     commands = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
 
     def add_command(name, help_text):
@@ -71,11 +72,12 @@ def _build_parser():
     serve.add_argument("--resume", action="store_true", help="reactivate a stopped session")
     serve.add_argument("--open", action="store_true", dest="open_browser", help="open the URL in a browser")
 
-    def add_file_option(sub):
-        sub.add_argument("--file", required=True, help="reviewed file, relative to --root")
+    def add_file_option(sub, required=True):
+        sub.add_argument("--file", required=required, help="reviewed file, relative to --root")
 
     listing = add_command("list", "list threads awaiting the agent")
-    add_file_option(listing)
+    add_file_option(listing, required=False)
+    listing.description = "Without --file, lists the threads of every reviewed file under --root."
     listing.add_argument("--status", choices=["pending", "open", "resolved", "all"], default="pending")
 
     show = add_command("show", "show one thread")
@@ -94,8 +96,10 @@ def _build_parser():
     new.add_argument("message")
 
     wait = add_command("wait", "wait for send, commit or stop events")
-    add_file_option(wait)
-    wait.add_argument("--after", type=int, default=None, help="event cursor; replays every event after it")
+    add_file_option(wait, required=False)
+    wait.add_argument("--after", default=None,
+                      help="cursor returned by an earlier wait; replays every event after it "
+                           "(an event id with --file, the returned cursor text without)")
     wait.add_argument("--timeout", default=str(DEFAULT_WAIT_SECONDS),
                       help="seconds to wait (0-3600), or 'none' to wait with no time limit")
     return parser
@@ -143,9 +147,30 @@ def _run_serve(args):
     return 0
 
 
+def _parse_file_cursor(text):
+    """The event id given to --after for a single file, or None."""
+    if text is None:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        raise ReviewError("bad_cursor", "With --file, --after must be an event id")
+
+
+def _run_all_files(args):
+    if args.command == "list":
+        _emit({"ok": True, **list_threads_in_all_files(args.root, args.status)})
+        return 0
+    result = wait_in_all_files(args.root, args.after, _parse_wait_timeout(args.timeout))
+    _emit({"ok": True, **result})
+    return EXIT_TIMEOUT if result["status"] == "timeout" else 0
+
+
 def _run(args):
     if args.command == "serve":
         return _run_serve(args)
+    if args.command in ("list", "wait") and args.file is None:
+        return _run_all_files(args)
     service = ReviewService(args.root, resolve_review_path(args.root, args.file))
     if args.command == "list":
         result = service.list_threads(args.status)
@@ -156,7 +181,7 @@ def _run(args):
     elif args.command == "new":
         result = service.agent_new_thread(args.first_line, args.last_line, args.message)
     else:
-        result = service.wait(args.after, _parse_wait_timeout(args.timeout))
+        result = service.wait(_parse_file_cursor(args.after), _parse_wait_timeout(args.timeout))
         _emit({"ok": True, **result})
         return EXIT_TIMEOUT if result["status"] == "timeout" else 0
     _emit({"ok": True, **result})

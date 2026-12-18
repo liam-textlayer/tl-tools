@@ -21,6 +21,8 @@ class HttpTests(ReviewTestCase):
         self.port = self.server.server_address[1]
 
     def request(self, method, path, body=None, headers=None, host=None):
+        if method == "POST" and "?" not in path:
+            path += "?doc=" + self.file_name
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         merged = {"Host": host or "127.0.0.1:%d" % self.port}
         merged.update(headers or {})
@@ -40,7 +42,7 @@ class HttpTests(ReviewTestCase):
         return status, json.loads(data)
 
     def test_static_pages_and_headers(self):
-        for path in ("/", "/app.js", "/vendor/markdown-lib.js", "/markdown.js", "/segments.js", "/style.css"):
+        for path in ("/doc.md", "/_idea-review/app.js", "/_idea-review/vendor/markdown-lib.js", "/_idea-review/markdown.js", "/_idea-review/segments.js", "/_idea-review/style.css"):
             status, headers, data = self.request("GET", path)
             self.assertEqual(status, 200, path)
             self.assertTrue(data)
@@ -48,56 +50,56 @@ class HttpTests(ReviewTestCase):
         self.assertIn("content-security-policy", names)
         self.assertNotIn("access-control-allow-origin", names)
         self.assertEqual(self.request("GET", "/../store.py")[0], 404)
-        self.assertEqual(self.request("GET", "/api/nothing")[0], 404)
+        self.assertEqual(self.request("GET", "/_idea-review/api/nothing")[0], 404)
 
     def test_katex_files_are_served_with_their_content_types(self):
-        status, headers, data = self.request("GET", "/vendor/katex/katex.min.css")
+        status, headers, data = self.request("GET", "/_idea-review/vendor/katex/katex.min.css")
         self.assertEqual(status, 200)
         self.assertEqual(dict(headers)["Content-Type"], "text/css; charset=utf-8")
         self.assertIn(b".katex", data)
-        status, headers, data = self.request("GET", "/vendor/katex/fonts/KaTeX_Main-Regular.woff2")
+        status, headers, data = self.request("GET", "/_idea-review/vendor/katex/fonts/KaTeX_Main-Regular.woff2")
         self.assertEqual(status, 200)
         self.assertEqual(dict(headers)["Content-Type"], "font/woff2")
         self.assertTrue(data)
 
     def test_katex_route_rejects_traversal_and_unknown_files(self):
         for path in (
-            "/vendor/katex/../markdown-lib.js",
-            "/vendor/katex/../../server.py",
-            "/vendor/katex/fonts/../../../../server.css",
-            "/vendor/katex/%2e%2e/%2e%2e/server.py",
-            "/vendor/katex/..%2f..%2fstyle.css",
-            "/vendor/katex//etc/hosts.css",
-            "/vendor/katex/LICENSE",
-            "/vendor/katex/missing.css",
-            "/vendor/katex/fonts",
+            "/_idea-review/vendor/katex/../markdown-lib.js",
+            "/_idea-review/vendor/katex/../../server.py",
+            "/_idea-review/vendor/katex/fonts/../../../../server.css",
+            "/_idea-review/vendor/katex/%2e%2e/%2e%2e/server.py",
+            "/_idea-review/vendor/katex/..%2f..%2fstyle.css",
+            "/_idea-review/vendor/katex//etc/hosts.css",
+            "/_idea-review/vendor/katex/LICENSE",
+            "/_idea-review/vendor/katex/missing.css",
+            "/_idea-review/vendor/katex/fonts",
         ):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
     def test_bundled_fonts_are_served_with_their_content_types(self):
-        status, headers, data = self.request("GET", "/vendor/fonts/inter-latin-wght-normal.woff2")
+        status, headers, data = self.request("GET", "/_idea-review/vendor/fonts/inter-latin-wght-normal.woff2")
         self.assertEqual(status, 200)
         self.assertEqual(dict(headers)["Content-Type"], "font/woff2")
         self.assertTrue(data)
-        status, headers, data = self.request("GET", "/vendor/fonts/Inter-OFL.txt")
+        status, headers, data = self.request("GET", "/_idea-review/vendor/fonts/Inter-OFL.txt")
         self.assertEqual(status, 200)
         self.assertEqual(dict(headers)["Content-Type"], "text/plain; charset=utf-8")
         self.assertIn(b"SIL Open Font License", data)
 
     def test_font_route_rejects_traversal_and_unknown_files(self):
         for path in (
-            "/vendor/fonts/../markdown-lib.js",
-            "/vendor/fonts/../../server.py",
-            "/vendor/fonts/%2e%2e/%2e%2e/server.py",
-            "/vendor/fonts/..%2f..%2fstyle.css",
-            "/vendor/fonts//etc/hosts.txt",
-            "/vendor/fonts/missing.woff2",
-            "/vendor/fonts/",
+            "/_idea-review/vendor/fonts/../markdown-lib.js",
+            "/_idea-review/vendor/fonts/../../server.py",
+            "/_idea-review/vendor/fonts/%2e%2e/%2e%2e/server.py",
+            "/_idea-review/vendor/fonts/..%2f..%2fstyle.css",
+            "/_idea-review/vendor/fonts//etc/hosts.txt",
+            "/_idea-review/vendor/fonts/missing.woff2",
+            "/_idea-review/vendor/fonts/",
         ):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
     def test_content_security_policy_allows_own_fonts_and_inline_styles(self):
-        _, headers, _ = self.request("GET", "/")
+        _, headers, _ = self.request("GET", "/doc.md")
         policy = dict(headers)["Content-Security-Policy"]
         self.assertIn("font-src 'self'", policy)
         self.assertIn("style-src 'self' 'unsafe-inline'", policy)
@@ -111,7 +113,7 @@ class HttpTests(ReviewTestCase):
 
     def test_sibling_html_is_served_with_framing_headers(self):
         self.write_sibling("viz/a.html", "<script>document.title = 'x'</script>")
-        status, headers, data = self.request("GET", "/files/viz/a.html")
+        status, headers, data = self.request("GET", "/_idea-review/files/viz/a.html?doc=doc.md")
         self.assertEqual(status, 200)
         self.assertIn(b"<script>", data)
         header_map = dict(headers)
@@ -120,7 +122,7 @@ class HttpTests(ReviewTestCase):
         for directive in ("script-src 'unsafe-inline'", "style-src 'unsafe-inline'", "img-src data:", "frame-ancestors 'self'"):
             self.assertIn(directive, policy)
         self.assertNotIn("X-Frame-Options", header_map)
-        self.assertIn("frame-src 'self'", dict(self.request("GET", "/")[1])["Content-Security-Policy"])
+        self.assertIn("frame-src 'self'", dict(self.request("GET", "/doc.md")[1])["Content-Security-Policy"])
 
     def test_files_route_refuses_paths_outside_the_document_folder(self):
         self.write_sibling("sub/doc.md", "# Nested\n")
@@ -130,34 +132,84 @@ class HttpTests(ReviewTestCase):
         self.addCleanup(os.remove, outside)
         os.symlink(outside, os.path.join(self.root, "escape.txt"))
         for path in (
-            "/files/../outside.txt",
-            "/files/%2e%2e/%2e%2e/etc/hosts",
-            "/files/..%2fstore.py",
-            "/files//etc/hosts",
-            "/files/escape.txt",
-            "/files/missing.html",
-            "/files/",
-            "/files/%00",
-            "/files/.idea-review/threads.db",
+            "/_idea-review/files/../outside.txt?doc=doc.md",
+            "/_idea-review/files/%2e%2e/%2e%2e/etc/hosts?doc=doc.md",
+            "/_idea-review/files/..%2fstore.py?doc=doc.md",
+            "/_idea-review/files//etc/hosts?doc=doc.md",
+            "/_idea-review/files/escape.txt?doc=doc.md",
+            "/_idea-review/files/missing.html?doc=doc.md",
+            "/_idea-review/files/?doc=doc.md",
+            "/_idea-review/files/%00?doc=doc.md",
+            "/_idea-review/files/.idea-review/threads.db?doc=doc.md",
         ):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
     def test_files_route_follows_the_reviewed_document_folder(self):
-        self.file_name = "sub/doc.md"
-        os.makedirs(os.path.join(self.root, "sub"), exist_ok=True)
-        self.write_file("# Nested\n")
-        self.open_session()
-        self.server.service = self.service
+        self.write_sibling("sub/doc.md", "# Nested\n")
         self.write_sibling("sub/page.html", "<p>in</p>")
         self.write_sibling("top.html", "<p>top</p>")
-        self.assertEqual(self.request("GET", "/files/page.html")[0], 200)
-        self.assertEqual(self.request("GET", "/files/../top.html")[0], 404)
+        self.assertEqual(self.request("GET", "/_idea-review/files/page.html?doc=sub/doc.md")[0], 200)
+        self.assertEqual(self.request("GET", "/_idea-review/files/../top.html?doc=sub/doc.md")[0], 404)
+
+    def test_one_server_reviews_every_document_under_the_root(self):
+        self.write_sibling("a.md", "# A\n\nText of a.\n")
+        self.write_sibling("sources/b.md", "# B\n\nText of b.\n")
+        self.file_name = "a.md"
+        self.open_session()
+        self.server.service = self.service
+        self.assertEqual(self.request("GET", "/sources/b.md")[0], 200)
+        self.assertIn(b'id="show-changes"', self.request("GET", "/sources/b.md")[2])
+        status, headers, _ = self.request("GET", "/")
+        self.assertEqual((status, dict(headers)["Location"]), (302, "/a.md"))
+        a_threads_before = self.cli_for("a.md", "list", "--status", "all")[1]["threads"]
+        cursor = self.cli_all_files("wait", "--timeout", "0")[1]["cursor"]
+        self.assertEqual(self.post("/_idea-review/api/threads?doc=sources/b.md",
+                                   {"start": 3, "end": 4, "quote": "B", "body": "on b"})[0], 200)
+        self.assertEqual(self.post("/_idea-review/api/send?doc=sources/b.md", {})[0], 200)
+        code, listing = self.cli_all_files("list")
+        self.assertEqual(code, 0)
+        self.assertEqual([(t["file"], t["id"]) for t in listing["threads"]], [("sources/b.md", 1)])
+        self.assertEqual(listing["sessions"], {"a.md": "active", "doc.md": "active", "sources/b.md": "active"})
+        code, waited = self.cli_all_files("wait", "--after", cursor, "--timeout", "5")
+        self.assertEqual(code, 0)
+        self.assertEqual([(e["file"], e["type"]) for e in waited["events"]], [("sources/b.md", "send")])
+        self.assertEqual(self.cli_all_files("wait", "--after", waited["cursor"], "--timeout", "0")[0], 3)
+        self.assertEqual(self.cli_for("sources/b.md", "list")[1]["threads"][0]["file"], "sources/b.md")
+        self.assertEqual(self.cli_for("sources/b.md", "show", "1")[1]["file"], "sources/b.md")
+        self.assertEqual(self.cli_for("sources/b.md", "reply", "1", "answer b")[0], 0)
+        self.assertEqual(self.cli_for("sources/b.md", "show", "1")[1]["thread"]["messages"][-1]["body"], "answer b")
+        self.assertEqual(self.cli_for("a.md", "list", "--status", "all")[1]["threads"], a_threads_before)
+        self.assertEqual(self.cli_for("a.md", "wait", "--timeout", "0")[1]["events"], [])
+        self.assertEqual(self.cli_all_files("wait", "--after", "3", "--timeout", "0")[1]["error"]["code"], "bad_cursor")
+
+    def test_document_routes_refuse_escapes_and_non_documents(self):
+        self.write_sibling("notes.txt", "text")
+        outside = os.path.join(os.path.dirname(self.root), "outside-" + os.path.basename(self.root) + ".md")
+        with open(outside, "w") as handle:
+            handle.write("# Secret\n")
+        self.addCleanup(os.remove, outside)
+        os.symlink(outside, os.path.join(self.root, "link.md"))
+        outside_name = os.path.basename(outside)
+        for path, expected in (
+            ("/../" + outside_name, 403),
+            ("/%2e%2e/" + outside_name, 403),
+            ("/sub/../../" + outside_name, 403),
+            ("/link.md", 403),
+            ("/.idea-review/doc.md.db", 404),
+            ("/missing.md", 404),
+            ("/notes.txt", 404),
+            ("//etc/hosts.md", 404),
+            ("/_idea-review/doc.md", 404),
+        ):
+            self.assertEqual(self.request("GET", path)[0], expected, path)
+        self.assertEqual(self.request("GET", "/_idea-review/api/state?doc=../" + outside_name)[0], 403)
+        self.assertEqual(self.request("GET", "/_idea-review/api/state?doc=notes.txt")[0], 404)
 
     def test_page_offers_show_changes_and_rendered_document(self):
-        _, _, page = self.request("GET", "/")
+        _, _, page = self.request("GET", "/doc.md")
         self.assertIn(b'id="show-changes"', page)
-        self.assertIn(b"/markdown.js", page)
-        self.assertLess(page.index(b"/vendor/markdown-lib.js"), page.index(b"/markdown.js"))
+        self.assertIn(b"/_idea-review/markdown.js", page)
+        self.assertLess(page.index(b"/_idea-review/vendor/markdown-lib.js"), page.index(b"/_idea-review/markdown.js"))
 
     def test_browser_selection_after_astral_characters_keeps_exact_quote(self):
         self.write_file("# \U0001F600 Title\n\nWord \U0001F600 **bold** tail.\n")
@@ -165,56 +217,56 @@ class HttpTests(ReviewTestCase):
         units = text.encode("utf-16-le")
         start = len(text[: text.index("bold")].encode("utf-16-le")) // 2
         self.assertEqual(units[2 * start : 2 * (start + 4)].decode("utf-16-le"), "bold")
-        status, payload = self.post("/api/threads", {"start": start, "end": start + 4, "quote": "bold", "body": "why?"})
+        status, payload = self.post("/_idea-review/api/threads", {"start": start, "end": start + 4, "quote": "bold", "body": "why?"})
         self.assertEqual((status, payload["ok"]), (200, True))
-        state = json.loads(self.request("GET", "/api/state")[2])
+        state = json.loads(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)[2])
         thread = state["threads"][0]
         self.assertEqual(thread["quote"], "bold")
         self.assertEqual((thread["position"]["start"], thread["position"]["end"]), (start, start + 4))
 
     def test_host_and_origin_restrictions(self):
-        self.assertEqual(self.request("GET", "/api/state", host="evil.example:%d" % self.port)[0], 403)
-        self.assertEqual(self.request("POST", "/api/send", {}, {})[0], 403)
-        self.assertEqual(self.request("POST", "/api/send", {}, {"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name, host="evil.example:%d" % self.port)[0], 403)
+        self.assertEqual(self.request("POST", "/_idea-review/api/send", {}, {})[0], 403)
+        self.assertEqual(self.request("POST", "/_idea-review/api/send", {}, {"Origin": "http://evil.example"})[0], 403)
         bad_site = {"Origin": "http://127.0.0.1:%d" % self.port, "Sec-Fetch-Site": "cross-site"}
-        self.assertEqual(self.request("POST", "/api/send", {}, bad_site)[0], 403)
-        self.assertEqual(self.request("PUT", "/api/send", {}, {})[0], 405)
+        self.assertEqual(self.request("POST", "/_idea-review/api/send", {}, bad_site)[0], 403)
+        self.assertEqual(self.request("PUT", "/_idea-review/api/send", {}, {})[0], 405)
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
 
     def test_body_validation(self):
         origin = {"Origin": "http://127.0.0.1:%d" % self.port}
-        status, _, _ = self.request("POST", "/api/send", b"{}", dict(origin, **{"Content-Type": "text/plain"}))
+        status, _, _ = self.request("POST", "/_idea-review/api/send", b"{}", dict(origin, **{"Content-Type": "text/plain"}))
         self.assertEqual(status, 415)
-        self.assertEqual(self.request("POST", "/api/send", b"{not json", origin)[0], 400)
-        self.assertEqual(self.post("/api/threads", {"start": 0})[0], 400)
-        self.assertEqual(self.post("/api/threads", {"start": True, "end": 1, "quote": "x", "body": "y"})[0], 400)
-        self.assertEqual(self.post("/api/send", {"extra": 1})[0], 400)
+        self.assertEqual(self.request("POST", "/_idea-review/api/send", b"{not json", origin)[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/threads", {"start": 0})[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/threads", {"start": True, "end": 1, "quote": "x", "body": "y"})[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/send", {"extra": 1})[0], 400)
         big = {"Origin": origin["Origin"], "Content-Type": "application/json", "Content-Length": "999999999"}
-        self.assertEqual(self.request("POST", "/api/send", b"", big)[0], 413)
+        self.assertEqual(self.request("POST", "/_idea-review/api/send", b"", big)[0], 413)
 
     def test_full_review_round_trip_and_stop(self):
-        status, payload = self.post("/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
+        status, payload = self.post("/_idea-review/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
         self.assertEqual(status, 200)
-        _, _, data = self.request("GET", "/api/state")
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
         state = json.loads(data)
         self.assertEqual(state["draft_count"], 1)
         self.assertEqual(state["threads"][0]["position"]["start"], 0)
         self.assertEqual(self.cli("list")[1]["threads"], [])
-        self.assertEqual(self.post("/api/send", {})[0], 200)
+        self.assertEqual(self.post("/_idea-review/api/send", {})[0], 200)
         self.assertEqual(len(self.cli("list")[1]["threads"]), 1)
-        self.assertEqual(self.post("/api/send", {})[0], 409)
-        self.assertEqual(self.post("/api/threads/1/resolve", {})[0], 200)
-        self.assertEqual(self.post("/api/threads/1/reopen", {})[0], 200)
-        _, _, data = self.request("GET", "/api/state?since=" + state["token"])
+        self.assertEqual(self.post("/_idea-review/api/send", {})[0], 409)
+        self.assertEqual(self.post("/_idea-review/api/threads/1/resolve", {})[0], 200)
+        self.assertEqual(self.post("/_idea-review/api/threads/1/reopen", {})[0], 200)
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=doc.md&since=" + state["token"])
         self.assertTrue(json.loads(data)["token"] != state["token"])
-        self.assertEqual(self.post("/api/commit", {"sha": "bad"})[0], 409)
-        sha = json.loads(self.request("GET", "/api/state")[2])["file"]["sha"]
-        self.assertEqual(self.post("/api/commit", {"sha": sha})[0], 200)
-        self.assertEqual(self.post("/api/stop", {})[0], 200)
-        status, payload = self.post("/api/threads/1/messages", {"body": "late"})
+        self.assertEqual(self.post("/_idea-review/api/commit", {"sha": "bad"})[0], 409)
+        sha = json.loads(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)[2])["file"]["sha"]
+        self.assertEqual(self.post("/_idea-review/api/commit", {"sha": sha})[0], 200)
+        self.assertEqual(self.post("/_idea-review/api/stop", {})[0], 200)
+        status, payload = self.post("/_idea-review/api/threads/1/messages", {"body": "late"})
         self.assertEqual((status, payload["error"]["code"]), (409, "session_stopped"))
-        self.assertEqual(self.post("/api/send", {})[1]["error"]["code"], "session_stopped")
-        unchanged = json.loads(self.request("GET", "/api/state?since=" + json.loads(self.request("GET", "/api/state")[2])["token"])[2])
+        self.assertEqual(self.post("/_idea-review/api/send", {})[1]["error"]["code"], "session_stopped")
+        unchanged = json.loads(self.request("GET", "/_idea-review/api/state?doc=doc.md&since=" + json.loads(self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)[2])["token"])[2])
         self.assertTrue(unchanged["unchanged"])
 
 
@@ -237,12 +289,7 @@ class CliTests(ReviewTestCase):
         code, result = self.cli("list", "--status", "bogus")
         self.assertEqual(code, 2)
 
-    def test_file_option_is_required_and_needs_an_existing_review(self):
-        launcher = self.cli_launcher()
-        completed = subprocess.run(
-            [sys.executable, "-I", launcher, "list", "--root", self.root], capture_output=True, text=True
-        )
-        self.assertEqual(completed.returncode, 2)
+    def test_file_option_needs_an_existing_review(self):
         self.write_file_named("fresh.md", "# Fresh\n")
         code, result = self.cli_for("fresh.md", "list")
         self.assertEqual((code, result["error"]["code"]), (1, "no_session"))
@@ -320,16 +367,6 @@ class CliTests(ReviewTestCase):
     def write_file_named(self, name, text):
         with open(os.path.join(self.root, name), "w", encoding="utf-8") as handle:
             handle.write(text)
-
-    def cli_for(self, file_name, *arguments):
-        """Like cli, but for an explicit --file."""
-        self.assertIn(arguments[0], ("list", "show", "reply", "wait"))
-        completed = subprocess.run(
-            [sys.executable, "-I", self.cli_launcher(), *arguments, "--file", file_name, "--root", self.root],
-            capture_output=True, text=True, timeout=30,
-        )
-        stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
-        return completed.returncode, json.loads(stream.strip().splitlines()[-1])
 
     @staticmethod
     def cli_launcher():

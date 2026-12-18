@@ -319,3 +319,29 @@ test("an iframe with an absolute, rooted or missing src stays plain text", () =>
   assert.strictEqual(Markdown.parse("<iframe></iframe>")[0].type, "paragraph");
   assert.strictEqual(Markdown.parse('<iframe src="a.html">text</iframe>')[0].type, "paragraph");
 });
+
+test("blocksOnLines returns exactly the leaf blocks overlapping the lines", () => {
+  const source = ["# Title", "", "First paragraph", "continues here.", "", "Second paragraph", "", "- item one", "- item two", "- item three"].join("\n");
+  const summary = (first, last) => Markdown.blocksOnLines(source, first, last).map((b) => [b.type, b.startLine, b.endLine]);
+  assert.deepStrictEqual(summary(4, 6), [["paragraph", 3, 4], ["paragraph", 6, 6]]);
+  assert.deepStrictEqual(summary(9, 9), [["paragraph", 9, 9]]);
+  assert.deepStrictEqual(summary(1, 1), [["heading", 1, 1]]);
+  assert.deepStrictEqual(summary(5, 5), []);
+  const [only] = Markdown.blocksOnLines(source, 9, 9);
+  assert.strictEqual(source.slice(only.start, only.end), "item two");
+});
+
+test("linkAttributes opens http(s) and relative links in a new tab and refuses other schemes", () => {
+  const base = "http://127.0.0.1:8000/docs/plan.md";
+  assert.deepStrictEqual(Markdown.linkAttributes("sources/s1.md#L2", base), {
+    href: "http://127.0.0.1:8000/docs/sources/s1.md#L2",
+    target: "_blank",
+    rel: "noopener",
+  });
+  assert.strictEqual(Markdown.linkAttributes("https://x.y", base).target, "_blank");
+  assert.strictEqual(Markdown.linkAttributes("https://x.y", base).href, "https://x.y/");
+  assert.strictEqual(Markdown.linkAttributes("javascript:alert(1)", base), null);
+  assert.strictEqual(Markdown.linkAttributes("data:text/html,x", base), null);
+  assert.strictEqual(Markdown.linkAttributes("mailto:a@b.c", base), null);
+  assert.strictEqual(Markdown.linkAttributes("", base), null);
+});
