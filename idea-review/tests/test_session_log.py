@@ -106,4 +106,34 @@ class SessionRouteTests(ReviewTestCase):
         server = self.start_server()
         status, payload = self.fetch_session(server)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, {"ok": True, "enabled": False})
+        self.assertEqual(payload, {"ok": True, "enabled": False, "claudeState": None})
+
+    def write_claude_state(self, text):
+        with open(os.path.join(self.root, "claude-state.json"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_route_returns_the_claude_state_without_a_transcript(self):
+        self.write_claude_state('{"state": "working", "at": 1700000000}')
+        status, payload = self.fetch_session(self.start_server())
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["claudeState"], {"state": "working", "at": 1700000000})
+
+    def test_route_returns_the_claude_state_with_a_transcript(self):
+        self.write_claude_state('{"state": "idle", "at": 1700000001}')
+        log_path = os.path.join(self.root, "session.jsonl")
+        with open(log_path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(SYNTHETIC_LOG_LINES))
+        server = ReviewServer(0, self.service, log_path)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        status, payload = self.fetch_session(server)
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["enabled"])
+        self.assertEqual(payload["claudeState"], {"state": "idle", "at": 1700000001})
+
+    def test_route_returns_null_claude_state_when_unreadable(self):
+        for text in ("not json", '{"state": "bogus", "at": 1}', '{"state": "idle"}', "[]"):
+            self.write_claude_state(text)
+            _, payload = self.fetch_session(self.start_server())
+            self.assertIsNone(payload["claudeState"], text)

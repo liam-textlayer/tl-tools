@@ -24,6 +24,7 @@ from .store import ReviewStore
 
 APP_ROUTE_PREFIX = "/_idea-review"
 DOCUMENT_SUFFIX = ".md"
+CLAUDE_STATE_FILE = "claude-state.json"
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY_BYTES = 256 * 1024
@@ -326,11 +327,23 @@ class ReviewServer(ThreadingHTTPServer):
                 self._document_services[file] = ReviewService(self.service.root, file)
             return self._document_services[file]
 
+    def claude_state(self):
+        """The {"state", "at"} object in the root's claude-state.json, or None when it is missing or unreadable."""
+        try:
+            with open(os.path.join(real_root(self.service.root), CLAUDE_STATE_FILE), encoding="utf-8") as handle:
+                recorded = json.load(handle)
+            if recorded["state"] in ("working", "idle") and isinstance(recorded["at"], (int, float)):
+                return {"state": recorded["state"], "at": recorded["at"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
     def session_payload(self):
-        """The Claude Code session shown beside the page, or a note that none was given to serve."""
+        """Whether Claude is working or idle, plus the Claude Code session shown beside the page when one was given to serve."""
+        claude_state = self.claude_state()
         if self._session_log is None:
-            return {"ok": True, "enabled": False}
-        return {"ok": True, "enabled": True, **self._session_log.read()}
+            return {"ok": True, "enabled": False, "claudeState": claude_state}
+        return {"ok": True, "enabled": True, "claudeState": claude_state, **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

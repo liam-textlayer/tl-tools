@@ -2,12 +2,29 @@
 # Stop hook: in a session running /status-page, keeps Claude from ending a turn
 # until the status page has been rewritten and every pending comment on it has
 # been answered. Any failure to find out allows stopping, so Claude is never
-# trapped.
+# trapped. Every allowed stop marks Claude as idle in the state file beside the
+# status file.
 #
 # IDEA_REVIEW_BIN overrides the idea-review launcher.
 set -uo pipefail
 
 MARKER_DIR="$HOME/.claude/hooks/.status-page-sessions"
+
+# Records whether Claude is working or idle next to the status file, as {"state", "at"}.
+# Any failure is ignored so the hook never fails because of it.
+write_claude_state() {
+    local state="$1" dir tmp
+    if [ -z "$2" ]; then
+        return 0
+    fi
+    dir=$(dirname "$2")
+    {
+        mkdir -p "$dir" &&
+            tmp=$(mktemp "$dir/.claude-state.XXXXXX") &&
+            printf '{"state":"%s","at":%s}\n' "$state" "$(date +%s)" > "$tmp" &&
+            mv "$tmp" "$dir/claude-state.json"
+    } 2>/dev/null || true
+}
 
 input=$(cat)
 session=$(jq -r '.session_id // empty' <<< "$input" 2>/dev/null) || exit 0
@@ -16,15 +33,22 @@ if [ -z "$session" ] || [ ! -f "$MARKER_DIR/$session" ]; then
     exit 0
 fi
 
-if [ "$(jq -r '.stop_hook_active // false' <<< "$input" 2>/dev/null)" = "true" ]; then
+status_file=$(jq -r '.status_file // empty' "$MARKER_DIR/$session" 2>/dev/null) || status_file=""
+
+# Allows the stop after recording that Claude is idle.
+allow_stop() {
+    write_claude_state idle "$status_file"
     exit 0
+}
+
+if [ "$(jq -r '.stop_hook_active // false' <<< "$input" 2>/dev/null)" = "true" ]; then
+    allow_stop
 fi
 
-status_file=$(jq -r '.status_file // empty' "$MARKER_DIR/$session") || exit 0
-last_prompt=$(jq -r '.last_prompt_epoch // 0' "$MARKER_DIR/$session") || exit 0
+last_prompt=$(jq -r '.last_prompt_epoch // 0' "$MARKER_DIR/$session") || allow_stop
 
 if [ -z "$status_file" ]; then
-    exit 0
+    allow_stop
 fi
 
 if [ -z "${IDEA_REVIEW_BIN:-}" ]; then
@@ -39,15 +63,15 @@ events=$("$IDEA_REVIEW_BIN" wait --root "$root" --file "$name" --after 0 --timeo
 events_status=$?
 # Exit code 3 means no events yet, which is fine.
 if [ "$events_status" -ne 0 ] && [ "$events_status" -ne 3 ]; then
-    exit 0
+    allow_stop
 fi
 
-pending=$("$IDEA_REVIEW_BIN" list --root "$root" --file "$name" --status pending 2>/dev/null) || exit 0
-pending_count=$(jq -r '.threads | length' <<< "$pending" 2>/dev/null) || exit 0
+pending=$("$IDEA_REVIEW_BIN" list --root "$root" --file "$name" --status pending 2>/dev/null) || allow_stop
+pending_count=$(jq -r '.threads | length' <<< "$pending" 2>/dev/null) || allow_stop
 
 last_send=$(jq -r '
     [.events[]? | select(.type == "send") | .created_at | sub("\\+00:00$"; "Z") | fromdateiso8601]
-    | max // 0' <<< "$events" 2>/dev/null) || exit 0
+    | max // 0' <<< "$events" 2>/dev/null) || allow_stop
 
 turn_start=$last_prompt
 if [ "$last_send" -gt "$turn_start" ]; then
@@ -66,5 +90,6 @@ fi
 if [ "$modified" -lt "$turn_start" ]; then
     jq -n --arg reason "The status page at $status_file was not updated this turn. Rewrite the status page to match where the work stands now." \
         '{decision: "block", reason: $reason}'
+    exit 0
 fi
-exit 0
+allow_stop

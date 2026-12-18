@@ -943,23 +943,29 @@
     }
   }
 
+  function renderClaudeStatus(claudeState) {
+    var label = Segments.claudeStatusLabel(claudeState, Date.now() / 1000);
+    var statusEl = $("claude-status");
+    statusEl.hidden = !label;
+    statusEl.className = "claude-status" + (label ? " " + label.kind : "");
+    $("claude-status-text").textContent = label ? label.text : "";
+  }
+
   function pollSession() {
     fetch(APP_ROUTE_PREFIX + "/api/session")
       .then(function (response) { return response.json(); })
       .then(function (payload) {
-        if (!payload.ok || !payload.enabled) {
-          return false;
+        if (!payload.ok) {
+          return;
         }
-        sessionPanelEl.hidden = false;
-        renderSession(payload);
-        return true;
+        renderClaudeStatus(payload.claudeState);
+        if (payload.enabled) {
+          sessionPanelEl.hidden = false;
+          renderSession(payload);
+        }
       })
-      .catch(function () { return true; })
-      .then(function (keepPolling) {
-        if (keepPolling) {
-          setTimeout(pollSession, SESSION_POLL_MILLISECONDS);
-        }
-      });
+      .catch(function () {})
+      .then(function () { setTimeout(pollSession, SESSION_POLL_MILLISECONDS); });
   }
 
   var SESSION_HEIGHT_KEY = "idea-review.sessionHeight";

@@ -160,3 +160,12 @@ test("clampSize keeps a size inside the range and lets the minimum win when the 
   assert.strictEqual(Segments.clampSize(900, 40, 600), 600);
   assert.strictEqual(Segments.clampSize(100, 40, 20), 40);
 });
+
+test("claudeStatusLabel maps the recorded state and its age to the header label", () => {
+  const now = 1_000_000;
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 10 }, now), { kind: "working", text: "Claude is working" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 15 * 60 }, now), { kind: "working", text: "Claude is working" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "working", at: now - 15 * 60 - 1 }, now), { kind: "stale", text: "Claude may have stopped" });
+  assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "idle", at: now - 99999 }, now), { kind: "idle", text: "Claude is idle" });
+  assert.strictEqual(Segments.claudeStatusLabel(null, now), null);
+});

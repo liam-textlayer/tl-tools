@@ -120,10 +120,13 @@ and the terminal keeps working as usual.
 The skill passes `--transcript` the session log recorded in the session's marker, so the page
 shows the conversation and recent activity beside it.
 
-Three hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
+Four hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
 has linked them into `~/.claude/hooks`); they do nothing in a session that has not run `/status-page`.
 The Stop hook blocks the end of a turn until the page has been rewritten and every pending comment is
-answered, and allows stopping when idea-review cannot be reached.
+answered, and allows stopping when idea-review cannot be reached. The hooks also keep
+`claude-state.json` (`{"state": "working" or "idle", "at": epoch seconds}`) beside the page, and the page
+header shows a spinner and "Claude is working" or "Claude is idle" from it; a `working` state older than
+15 minutes shows "Claude may have stopped".
 
 ```json
 {
@@ -132,6 +135,9 @@ answered, and allows stopping when idea-review cannot be reached.
       {
         "matcher": "Skill",
         "hooks": [{ "type": "command", "command": "~/.claude/hooks/mark-status-page-active.sh" }]
+      },
+      {
+        "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/mark-status-page-working.sh" }]
       }
     ],
     "UserPromptSubmit": [

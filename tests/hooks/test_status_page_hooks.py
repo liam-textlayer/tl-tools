@@ -136,6 +136,91 @@ class StopHookTests(StatusPageHookTestCase):
         self.assertAllows(self.run_stop())
 
 
+class ClaudeStateTests(StatusPageHookTestCase):
+    def read_state(self):
+        path = os.path.join(self.status_dir, "claude-state.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def write_state(self, state):
+        with open(os.path.join(self.status_dir, "claude-state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"state": state, "at": 1}, handle)
+
+    def run_post_tool_use(self):
+        return self.run_hook("mark-status-page-working.sh", {
+            "session_id": SESSION, "cwd": self.cwd, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        })
+
+    def run_prompt(self, prompt="hi"):
+        return self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "cwd": self.cwd, "prompt": prompt})
+
+    def test_prompt_writes_working(self):
+        self.write_marker()
+        self.write_state("idle")
+        self.assertEqual(self.run_prompt().returncode, 0)
+        state = self.read_state()
+        self.assertEqual(state["state"], "working")
+        self.assertGreater(state["at"], PROMPT_TIME)
+
+    def test_status_page_prompt_that_creates_the_marker_writes_working(self):
+        self.run_prompt("/status-page")
+        self.assertEqual(self.read_state()["state"], "working")
+
+    def test_post_tool_use_writes_working(self):
+        self.write_marker()
+        self.write_state("idle")
+        completed = self.run_post_tool_use()
+        self.assertAllows(completed)
+        self.assertEqual(self.read_state()["state"], "working")
+
+    def test_allowed_stop_writes_idle(self):
+        self.open_review_session()
+        self.write_marker()
+        self.write_state("working")
+        self.set_status_mtime(PROMPT_TIME + 10)
+        self.assertAllows(self.run_stop())
+        self.assertEqual(self.read_state()["state"], "idle")
+
+    def test_stop_hook_active_writes_idle(self):
+        self.write_marker()
+        self.write_state("working")
+        self.assertAllows(self.run_stop(stop_hook_active=True))
+        self.assertEqual(self.read_state()["state"], "idle")
+
+    def test_failing_idea_review_stop_writes_idle(self):
+        self.write_marker()
+        self.write_state("working")
+        failing = os.path.join(self.home, "failing-idea-review")
+        with open(failing, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nexit 1\n")
+        os.chmod(failing, os.stat(failing).st_mode | stat.S_IXUSR)
+        self.assertAllows(self.run_stop(IDEA_REVIEW_BIN=failing))
+        self.assertEqual(self.read_state()["state"], "idle")
+
+    def test_blocked_stop_leaves_the_state_unchanged(self):
+        self.open_review_session()
+        self.write_marker()
+        self.write_state("working")
+        self.set_status_mtime(PROMPT_TIME - 10)
+        self.assertBlocks(self.run_stop(), "Rewrite the status page")
+        self.assertEqual(self.read_state(), {"state": "working", "at": 1})
+
+    def test_no_marker_creates_no_state_file(self):
+        self.open_review_session()
+        self.run_prompt()
+        self.run_post_tool_use()
+        self.run_stop()
+        self.assertIsNone(self.read_state())
+        self.assertNotIn("claude-state.json", os.listdir(self.status_dir))
+
+    def test_write_is_atomic_and_leaves_no_temporary_file(self):
+        self.write_marker()
+        self.run_post_tool_use()
+        self.assertEqual(sorted(os.listdir(self.status_dir)), ["STATUS.md", "claude-state.json"])
+
+
 class MarkerHookTests(StatusPageHookTestCase):
     def test_status_page_skill_writes_marker(self):
         completed = self.run_hook("mark-status-page-active.sh", {

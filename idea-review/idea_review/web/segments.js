@@ -136,7 +136,26 @@
     return Math.round(Math.max(min, Math.min(max, size)));
   }
 
-  var api = { clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  var STALE_WORKING_SECONDS = 15 * 60;
+
+  /** The header indicator for Claude's recorded state, or null for none; at and now are epoch seconds. */
+  function claudeStatusLabel(claudeState, now) {
+    if (!claudeState) {
+      return null;
+    }
+    if (claudeState.state === "idle") {
+      return { kind: "idle", text: "Claude is idle" };
+    }
+    if (claudeState.state === "working") {
+      if (now - claudeState.at > STALE_WORKING_SECONDS) {
+        return { kind: "stale", text: "Claude may have stopped" };
+      }
+      return { kind: "working", text: "Claude is working" };
+    }
+    return null;
+  }
+
+  var api = { claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {
