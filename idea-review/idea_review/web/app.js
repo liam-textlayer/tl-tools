@@ -476,7 +476,7 @@
     toggle.addEventListener("click", function () {
       var nowPlain = !colored.hidden;
       state.plainCodeBlocks[key] = nowPlain;
-      colored.hidden = !nowPlain;
+      colored.hidden = nowPlain;
       plain.hidden = !nowPlain;
       toggle.textContent = nowPlain ? "Done" : "Comment";
     });
