@@ -12,7 +12,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 CLAUDE_HELPERS_EXTENSION = SCRIPT_DIR / "pic-extension" / "claude-helpers.ts"
-ORCHESTRATOR_PROMPT_PATH = SCRIPT_DIR.parent / "orchestrator-prompt.md"
+ORCHESTRATOR_PROMPT_PATH = SCRIPT_DIR.parent / "system-prompts" / "orchestrator.md"
 
 TOOLS = "read,grep,find,ls,investigate,implement,follow_up"
 

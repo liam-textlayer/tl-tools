@@ -21,7 +21,7 @@ ASTRA_REVIEW_HOOK_TIMEOUT_SECONDS = 150
 ASTRA_REVIEW_SCRIPT_PATH = Path(__file__).resolve().parent / "astra-review.py"
 
 ORCHESTRATOR_PROMPT_PATH = (
-    Path(__file__).resolve().parent.parent / "orchestrator-prompt.md"
+    Path(__file__).resolve().parent.parent / "system-prompts" / "orchestrator.md"
 )
 
 

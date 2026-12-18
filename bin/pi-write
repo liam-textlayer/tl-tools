@@ -1,0 +1,14 @@
+#!/bin/sh
+# Resolve the repo root through the ~/bin symlink; this script lives in <root>/bin.
+SCRIPT=$(readlink -f "$0" 2>/dev/null || python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$0")
+ROOT=$(dirname "$(dirname "$SCRIPT")")
+
+# A replacement system prompt, so the coding-agent persona is absent entirely.
+set -- --system-prompt "$(cat "$ROOT/system-prompts/writer.md")" "$@"
+
+# Passed by flag so these slash commands stay out of unrelated coding sessions.
+for f in "$ROOT"/pi-commands/*.md; do
+    set -- "$@" --prompt-template "$f"
+done
+
+exec pi "$@"

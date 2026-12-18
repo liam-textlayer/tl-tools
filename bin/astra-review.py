@@ -26,7 +26,9 @@ MAX_CONTEXT_CHARS = 40_000
 SIDECAR_SESSION_ENV = "SIDECAR_SESSION_ID"
 SIDECAR_OFF_MARKER_DIR = Path.home() / ".cache" / "sidecar"
 
-REVIEW_PROMPT_PATH = Path(__file__).resolve().parent / "astra-review-prompt.md"
+REVIEW_PROMPT_PATH = (
+    Path(__file__).resolve().parent.parent / "system-prompts" / "astra-review.md"
+)
 
 
 class ReviewSkipped(Exception):
