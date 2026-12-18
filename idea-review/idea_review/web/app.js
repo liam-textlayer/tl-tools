@@ -990,8 +990,30 @@
       .then(function () { setTimeout(pollSession, SESSION_POLL_MILLISECONDS); });
   }
 
+  function formatTokens(count) {
+    if (count >= 1e6) {
+      return (count / 1e6).toFixed(1) + "M";
+    }
+    return count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
+  }
+
+  function renderSessionCost(cost) {
+    var costEl = $("session-cost");
+    if (!cost || !cost.tokens) {
+      costEl.textContent = "";
+      costEl.title = "";
+      return;
+    }
+    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + " · " + formatTokens(cost.tokens) + " tokens" + (cost.partial ? " · partial" : "");
+    costEl.title = Object.keys(cost.models).map(function (model) {
+      var item = cost.models[model];
+      return model + ": " + (item.usd === null ? "no price" : "$" + item.usd.toFixed(2)) + ", " + formatTokens(item.tokens) + " tokens (input " + formatTokens(item.input) + ", output " + formatTokens(item.output) + ", cache write " + formatTokens(item.cache_write_5m + item.cache_write_1h) + ", cache read " + formatTokens(item.cache_read) + ")";
+    }).join("\n");
+  }
+
   var SESSION_HEIGHT_KEY = "idea-review.sessionHeight";
   var SESSION_HEIGHT_MAX_FRACTION = 0.85;
+    renderSessionCost(payload.cost);
   var SESSION_HEIGHT_STEP = 24;
   var sessionResizerEl = $("session-resizer");
   var sessionToggleEl = $("session-toggle");

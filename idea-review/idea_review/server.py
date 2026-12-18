@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote
 from .errors import ReviewError
 from .files import STATE_DIRECTORY, read_review_file, real_root, resolve_review_path
 from .service import ReviewService
+from .session_cost import SessionCostReader
 from .session_log import SessionLogReader
 from .store import ReviewStore
 
@@ -320,6 +321,7 @@ class ReviewServer(ThreadingHTTPServer):
         self._document_services = {service.file: service}
         self._document_services_lock = threading.Lock()
 
+        self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
     def service_for(self, file):
         """The review service of file, a path relative to the root."""
         with self._document_services_lock:
@@ -343,7 +345,7 @@ class ReviewServer(ThreadingHTTPServer):
         claude_state = self.claude_state()
         if self._session_log is None:
             return {"ok": True, "enabled": False, "claudeState": claude_state}
-        return {"ok": True, "enabled": True, "claudeState": claude_state, **self._session_log.read()}
+        return {"ok": True, "enabled": True, "claudeState": claude_state, "cost": self._session_cost.read(), **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

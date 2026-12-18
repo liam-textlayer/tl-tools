@@ -163,6 +163,7 @@ body.resizing-session { cursor: row-resize; user-select: none; }
 .session-note { color: var(--danger); font-size: 12px; }
 #session-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1px; min-height: 0; flex: 1; background: var(--border); }
 #session-body[hidden] { display: none; }
+.session-cost { font-size: 12px; opacity: 0.8; }
 #session-body section { background: var(--panel); overflow: auto; padding: 8px 16px 12px; min-height: 0; }
 #session-body h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .session-message { margin: 0 0 8px; }
