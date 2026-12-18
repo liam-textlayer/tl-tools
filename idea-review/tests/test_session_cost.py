@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 
-from idea_review.session_cost import SessionCostReader, price_for
+from idea_review.session_cost import SessionCostReader, price_for, read_context_tokens
 
 
 def _response(message_id, model, usage):
@@ -91,3 +91,23 @@ class SessionCostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextTokensTests(unittest.TestCase):
+    def test_last_main_conversation_prompt_size_ignores_sidechains_and_subagents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "abc.jsonl")
+            os.makedirs(os.path.join(directory, "abc", "subagents"))
+            earlier = _response("msg_1", "claude-opus-5-5", {"input_tokens": 5, "cache_read_input_tokens": 500000})
+            last = _response("msg_2", "claude-opus-5-5", {"input_tokens": 10, "output_tokens": 99, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 140000})
+            sidechain = json.loads(_response("msg_3", "claude-opus-5-5", {"input_tokens": 900000}))
+            sidechain["isSidechain"] = True
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join([earlier, last, json.dumps(sidechain)]) + "\n")
+            with open(os.path.join(directory, "abc", "subagents", "agent-1.jsonl"), "w", encoding="utf-8") as handle:
+                handle.write(_response("msg_4", "claude-opus-5-5", {"input_tokens": 800000}) + "\n")
+            self.assertEqual(read_context_tokens(path), 142010)
+            self.assertEqual(SessionCostReader(path).read_context_tokens(), 142010)
+
+    def test_log_without_usage_has_no_context_size(self):
+        self.assertIsNone(read_context_tokens("/nonexistent/log.jsonl"))

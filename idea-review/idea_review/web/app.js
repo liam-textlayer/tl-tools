@@ -1023,15 +1023,16 @@
     return count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
   }
 
-  function renderSessionCost(cost) {
+  function renderSessionCost(cost, contextTokens) {
     var costEl = $("session-cost");
     if (!cost || !cost.tokens) {
       costEl.textContent = "";
       costEl.title = "";
       return;
     }
-    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + " · " + formatTokens(cost.tokens) + " tokens" + (cost.partial ? " · partial" : "");
-    costEl.title = Object.keys(cost.models).map(function (model) {
+    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + (contextTokens ? " · Context: " + formatTokens(contextTokens) + " tokens" : "") + (cost.partial ? " · partial" : "");
+    var processed = "Total: " + formatTokens(cost.tokens) + " tokens processed across all calls, incl. helpers";
+    costEl.title = processed + "\n" + Object.keys(cost.models).map(function (model) {
       var item = cost.models[model];
       return model + ": " + (item.usd === null ? "no price" : "$" + item.usd.toFixed(2)) + ", " + formatTokens(item.tokens) + " tokens (input " + formatTokens(item.input) + ", output " + formatTokens(item.output) + ", cache write " + formatTokens(item.cache_write_5m + item.cache_write_1h) + ", cache read " + formatTokens(item.cache_read) + ")";
     }).join("\n");
@@ -1039,7 +1040,7 @@
 
   function renderSession(payload) {
     $("session-note").textContent = payload.error || "";
-    renderSessionCost(payload.cost);
+    renderSessionCost(payload.cost, payload.contextTokens);
     var conversationEl = $("session-conversation");
     var activityEl = $("session-activity");
     var stickToEnd = conversationEl.parentNode.scrollHeight - conversationEl.parentNode.scrollTop - conversationEl.parentNode.clientHeight < 40;

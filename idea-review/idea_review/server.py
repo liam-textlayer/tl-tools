@@ -451,7 +451,7 @@ class ReviewServer(ThreadingHTTPServer):
         recycle = {"recycle": self.recycle_state(), "claudec": claudec_present(self.service.root)}
         if self._session_log is None:
             return {"ok": True, "enabled": False, "claudeState": claude_state, **recycle}
-        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, **recycle, "cost": self._session_cost.read(), **self._session_log.read()}
+        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, **recycle, "cost": self._session_cost.read(), "contextTokens": self._session_cost.read_context_tokens(), **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])
