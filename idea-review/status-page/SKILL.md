@@ -44,7 +44,7 @@ Keep a `CURSOR`. It is opaque text: pass it back unchanged.
 
 ## 4. Handle a thread
 
-`IR show --root ROOT --file STATUS.md THREAD_ID` for the quote, position and discussion. Decide what the comment asks:
+`IR show --root ROOT --file STATUS.md THREAD_ID` for the quote, position and discussion. A thread with `"general": true` is a remark about the page as a whole: it has no quote or lines, and you answer it with `IR reply` like any other thread. Decide what the comment asks:
 
 - A change to the work: make the change in the work itself, then `IR reply --root ROOT --file STATUS.md THREAD_ID 'what you did'`.
 - A question or disagreement: reply in the thread with your answer, and change nothing unless warranted.

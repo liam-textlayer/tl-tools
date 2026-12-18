@@ -141,3 +141,15 @@ test("parseLineFragment reads one line or an inclusive range and rejects everyth
   assert.strictEqual(Segments.parseLineFragment("#L0"), null);
   assert.strictEqual(Segments.parseLineFragment(""), null);
 });
+
+test("splitThreads lists unresolved threads whose quote is missing apart from the others", () => {
+  const current = { id: 1, status: "open", position: { state: "current", start: 5 } };
+  const general = { id: 2, status: "open", position: { state: "general" } };
+  const gone = { id: 3, status: "open", position: { state: "outdated", reason: "missing" } };
+  const ambiguous = { id: 4, status: "open", position: { state: "outdated", reason: "ambiguous" } };
+  const goneResolved = { id: 5, status: "resolved", position: { state: "outdated", reason: "missing" } };
+  const split = Segments.splitThreads([gone, general, goneResolved, ambiguous, current]);
+  assert.deepStrictEqual(split.open.map((t) => t.id), [1, 2, 4]);
+  assert.deepStrictEqual(split.gone.map((t) => t.id), [3]);
+  assert.deepStrictEqual(split.resolved.map((t) => t.id), [5]);
+});

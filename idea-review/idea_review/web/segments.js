@@ -100,12 +100,16 @@
     return pieces;
   }
 
-  /* Splits threads into open and resolved lists, each ordered by document position (unplaced last), then id. */
+  /* Splits threads into open, gone and resolved lists, each ordered by document position (unplaced last), then id.
+     Gone threads are unresolved threads whose quote is no longer in the file. */
   function splitThreads(threads) {
     var rank = function (thread) { return thread.position.state === "current" ? thread.position.start : Infinity; };
     var sorted = threads.slice().sort(function (a, b) { return rank(a) - rank(b) || a.id - b.id; });
+    var unresolved = sorted.filter(function (thread) { return thread.status !== "resolved"; });
+    var isGone = function (thread) { return thread.position.state === "outdated" && thread.position.reason === "missing"; };
     return {
-      open: sorted.filter(function (thread) { return thread.status !== "resolved"; }),
+      open: unresolved.filter(function (thread) { return !isGone(thread); }),
+      gone: unresolved.filter(isGone),
       resolved: sorted.filter(function (thread) { return thread.status === "resolved"; }),
     };
   }

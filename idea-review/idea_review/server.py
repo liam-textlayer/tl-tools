@@ -279,6 +279,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path == "/api/threads":
             fields = _require_fields(body, {"start": int, "end": int, "quote": str, "body": str})
             return service.human_new_thread(fields["start"], fields["end"], fields["quote"], fields["body"])
+        if path == "/api/general-threads":
+            fields = _require_fields(body, {"body": str})
+            return service.human_new_general_thread(fields["body"])
         if path == "/api/send":
             _require_fields(body, {})
             return service.send()

@@ -553,6 +553,9 @@
 
   function describePosition(thread) {
     var position = thread.position;
+    if (position.state === "general") {
+      return "general";
+    }
     if (position.state === "current" && !state.showChanges) {
       return "";
     }
@@ -603,13 +606,15 @@
     if (thread.status === "resolved") {
       badges.append(el("span", { class: "badge", text: "Resolved" }));
     }
-    var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
     var card = el(
       "article",
       { class: "thread-card" + (thread.id === state.focusedThread ? " focused" : ""), "data-thread": String(thread.id) },
-      badges,
-      el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } })
+      badges
     );
+    if (!thread.general) {
+      var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
+      card.append(el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } }));
+    }
     thread.messages.forEach(function (message) { card.append(renderMessage(message)); });
     if (active) {
       var key = "reply:" + thread.id;
@@ -687,18 +692,44 @@
     );
   }
 
+  function renderGeneralComposer() {
+    var area;
+    var submitMessage = function () {
+      if (!area.value.trim()) {
+        return;
+      }
+      act("/api/general-threads", { body: area.value }, function () { delete state.texts["general"]; });
+    };
+    area = textArea("general", "Message about the page as a whole", submitMessage);
+    return el(
+      "article",
+      { class: "thread-card composer" },
+      el("div", { class: "meta", text: "General message" }),
+      area,
+      el("div", { class: "row" }, el("button", { type: "button", class: "primary", text: "Add draft", onclick: submitMessage }))
+    );
+  }
+
   function renderThreads(data) {
     threadsEl.replaceChildren();
     var active = data.session.state === "active";
     if (state.composing && state.selection && active) {
       threadsEl.append(renderComposer());
     }
+    if (active) {
+      threadsEl.append(renderGeneralComposer());
+    }
     var split = Segments.splitThreads(data.threads);
     var open = split.open;
+    var gone = split.gone;
     var resolved = split.resolved;
     open.forEach(function (thread) { threadsEl.append(renderThread(thread, active)); });
     if (!open.length && !state.composing) {
       threadsEl.append(el("p", { class: "empty", text: "Select text in the document to start a comment." }));
+    }
+    if (gone.length) {
+      threadsEl.append(el("h2", { class: "threads-heading", text: "No longer on the page" }));
+      gone.forEach(function (thread) { threadsEl.append(renderThread(thread, active)); });
     }
     resolvedListEl.replaceChildren();
     resolved.forEach(function (thread) { resolvedListEl.append(renderThread(thread, active)); });

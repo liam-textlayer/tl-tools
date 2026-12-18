@@ -38,7 +38,10 @@ The document is shown as readable Markdown with the discussion beside it. Select
 press **Comment**, and write a draft; the comment is anchored to the exact text of the file
 (including emoji and other non-ASCII text), even when the selection crosses formatting. Drafts,
 including replies, are private until **Send**. Threads can be resolved and reopened. Clicking a
-highlight or a thread's quote jumps between the two. **Show changes** switches the document to its
+highlight or a thread's quote jumps between the two. The message box at the top of the discussion
+panel starts a general thread that is not tied to any passage; it works like any other thread. A thread whose
+quote is no longer in the file is listed under **No longer on the page** and can still be replied to and
+resolved. **Show changes** switches the document to its
 Markdown source with live word changes against the latest accepted version (added words
 highlighted, removed words struck through) and thread line numbers; selecting and commenting work
 there too. **Commit** accepts the file as it is now as a new version (the initial file is the
@@ -57,6 +60,10 @@ stderr as `{"ok": false, "error": {...}}`. Exit codes: 0 ok, 1 failure, 2 usage,
     idea-review reply --file FILE THREAD_ID MESSAGE
     idea-review new FILE L1 L2 MESSAGE        # inclusive 1-based lines
     idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none]
+
+A general thread (started from the message box) has `"general": true`, `"quote"` (`"quote_preview"` in `list`)
+`null` and a `position` of `{"state": "general", "start_line": null, "end_line": null}`; every other thread has
+`"general": false`. Answer it with `reply` like any other thread.
 
 `pending` (the default) lists open threads whose last sent message is the human's. Every listed
 thread names its `file`; without `--file`, `sessions` also maps each file to its session state.

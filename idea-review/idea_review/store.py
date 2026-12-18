@@ -21,6 +21,9 @@ BUSY_TIMEOUT_SECONDS = 10
 LEGACY_LOCK_TIMEOUT_SECONDS = 1
 LEGACY_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 MAX_MESSAGE_CHARS = 20000
+# A thread about the document as a whole stores an empty quote and line 0; a real quote is never empty.
+GENERAL_QUOTE = ""
+GENERAL_LINE = 0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS session (
@@ -287,6 +290,19 @@ class ReviewStore:
             self._insert_message(connection, thread_id, author, body)
             return thread_id
 
+    def create_general_thread(self, author, body):
+        """Create a thread not tied to any passage; its first message is a draft (human) or sent (agent)."""
+        validate_message(body)
+        with self._write() as connection:
+            cursor = connection.execute(
+                "INSERT INTO threads (quote, prefix, suffix, start_offset, start_line, end_line, created_by, created_at)"
+                " VALUES (?, '', '', 0, ?, ?, ?, ?)",
+                (GENERAL_QUOTE, GENERAL_LINE, GENERAL_LINE, author, _now()),
+            )
+            thread_id = cursor.lastrowid
+            self._insert_message(connection, thread_id, author, body)
+            return thread_id
+
     @staticmethod
     def _insert_message(connection, thread_id, author, body):
         state = "draft" if author == "human" else "sent"
@@ -349,7 +365,8 @@ class ReviewStore:
                         "message_id": row["id"],
                         "author": "human",
                         "body": row["body"],
-                        "quote": row["quote"],
+                        "quote": None if row["quote"] == GENERAL_QUOTE else row["quote"],
+                        "general": row["quote"] == GENERAL_QUOTE,
                         "new_thread": row["sent_before"] == 0,
                     }
                     for row in drafts
@@ -427,6 +444,7 @@ class ReviewStore:
             if not messages:
                 continue
             thread = dict(row)
+            thread["general"] = row["quote"] == GENERAL_QUOTE
             thread["messages"] = messages
             threads.append(thread)
         session_info = {"file": session["file"], "state": session["state"], "revision": session["revision"]}

@@ -37,7 +37,7 @@ Keep a separate `CURSOR` for each root. It is opaque text: pass it back unchange
 
 ## 4. Handle a thread
 
-Each thread names its `file`. `IR show --root ROOT --file FILE THREAD_ID` for the quote, position and discussion. Decide what the comment asks:
+Each thread names its `file`. `IR show --root ROOT --file FILE THREAD_ID` for the quote, position and discussion. A thread with `"general": true` is a remark about the whole file: it has no quote or lines, and you answer it with `IR reply` like any other thread. Decide what the comment asks:
 
 - A change request: edit that file directly, then `IR reply --root ROOT --file FILE THREAD_ID 'what you changed'`.
 - A question or disagreement: `IR reply --root ROOT --file FILE THREAD_ID` with your answer, and edit nothing unless warranted.
