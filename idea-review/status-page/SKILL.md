@@ -66,6 +66,7 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 - `Working on` says what the session is trying to achieve. `Right now` says what you are doing at this moment, or that you are waiting. `Needs your input` lists only questions you cannot proceed without, numbered. `Recently settled` keeps only the latest few decisions, each in one line.
 - When the user answers a question, move it to `Recently settled` and drop the oldest entries beyond the latest few.
 - Answer every pending comment in its thread before you end a turn.
+- The page renders text between two `$` signs as a math formula, so write a literal dollar sign as `\$` (e.g. `\$10.50`).
 
 ## 6. Finish
 

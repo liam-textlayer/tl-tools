@@ -34,7 +34,7 @@ touched. To keep an existing session, move it by hand:
 
 ## Human (browser)
 
-The document is shown as readable Markdown with the discussion beside it. When the file starts with a `#` heading, the header and browser tab show that heading's text instead of the file name; click the name to rename the session by hand (the name is kept in the review database, a blank name clears it, and a manual name wins over the heading); when the server was started with `--transcript`, the open rename field also shows the Claude Code session ID (the log's file name) with a **Copy** button. Select any passage,
+The document is shown as readable Markdown with the discussion beside it. Text between `$…$` or `$$…$$` renders as a math formula (KaTeX), so a literal dollar sign must be written `\$`. When the file starts with a `#` heading, the header and browser tab show that heading's text instead of the file name; click the name to rename the session by hand (the name is kept in the review database, a blank name clears it, and a manual name wins over the heading); when the server was started with `--transcript`, the open rename field also shows the Claude Code session ID (the log's file name) with a **Copy** button. Select any passage,
 press **Comment**, and write a draft; the comment is anchored to the exact text of the file
 (including emoji and other non-ASCII text), even when the selection crosses formatting. Drafts,
 including replies, are private until **Send**; Ctrl+Enter saves the draft being typed and
