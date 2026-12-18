@@ -220,6 +220,41 @@ Status: added, +6 -0
         )
 
 
+class FenceLanguageTest(GitRepoTestCase):
+    def test_fence_label_follows_the_file_language(self):
+        self.write("base.txt", "base\n")
+        self.commit_all("base")
+        self.git("checkout", "-q", "-b", "feature")
+        for name in ("tool.py", "Dockerfile", "app.Dockerfile", "Dockerfile.dev", "UPPER.JS", "data.xyz", "Makefile"):
+            self.write(name, "content\n")
+        self.commit_all("add files")
+
+        self.assertEqual(self.run_script().returncode, 0)
+
+        sections = {
+            section.split("\n", 1)[0]: section
+            for section in self.output.read_text().split("## ")[1:]
+        }
+        self.assertIn("```diff-python\n", sections["tool.py"])
+        self.assertIn("```diff-docker\n", sections["Dockerfile"])
+        self.assertIn("```diff-docker\n", sections["app.Dockerfile"])
+        self.assertIn("```diff-docker\n", sections["Dockerfile.dev"])
+        self.assertIn("```diff-javascript\n", sections["UPPER.JS"])
+        self.assertIn("```diff\n", sections["data.xyz"])
+        self.assertIn("```diff\n", sections["Makefile"])
+
+    def test_deleted_file_uses_its_old_path_language(self):
+        self.write("gone.py", "x = 1\n")
+        self.commit_all("base")
+        self.git("checkout", "-q", "-b", "feature")
+        self.git("rm", "-q", "gone.py")
+        self.git("commit", "-q", "-m", "remove")
+
+        self.assertEqual(self.run_script().returncode, 0)
+
+        self.assertIn("```diff-python\n", self.output.read_text())
+
+
 class FailureTest(GitRepoTestCase):
     def setUp(self):
         super().setUp()

@@ -7,13 +7,38 @@
    relative src and pixel height. A character reference such as
    &amp; becomes a "decoded" node holding the shown character and the source range it replaces. A
    $...$ or $$...$$ equation becomes one atomic "math" node holding the whole source range
-   (delimiters included) and its KaTeX HTML. */
+   (delimiters included) and its KaTeX HTML. A fenced "code" block carries its fence language and,
+   when Prism knows that language, its highlighted HTML. */
 (function (root) {
   "use strict";
 
   var IFRAME_ELEMENT = /^<iframe((?:\s[^<>]*)?)>\s*<\/iframe>$/i;
   var ABSOLUTE_OR_ROOTED = /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i;
   var DEFAULT_IFRAME_HEIGHT = 600;
+
+  /** Return Prism's HTML for a code block whose language Prism knows (a language, "diff", or
+      "diff-<language>"), or null when the language is unknown, empty, or highlighting fails. */
+  function highlightedCodeHtml(language, value) {
+    var prism = MD.Prism;
+    if (!language || !prism) {
+      return null;
+    }
+    function grammarOf(name) {
+      var grammar = Object.prototype.hasOwnProperty.call(prism.languages, name) ? prism.languages[name] : null;
+      return grammar && typeof grammar === "object" ? grammar : null;
+    }
+    var name = language.toLowerCase();
+    var diffOf = /^diff-(.+)$/.exec(name);
+    var grammar = diffOf ? grammarOf("diff") : grammarOf(name);
+    if (!grammar || (diffOf && !grammarOf(diffOf[1]))) {
+      return null;
+    }
+    try {
+      return prism.highlight(value, grammar, name);
+    } catch (error) {
+      return null;
+    }
+  }
 
   /** Return the value of a quoted attribute in an element's attribute text, or null when it is absent. */
   function attributeValue(attributes, name) {
@@ -315,7 +340,7 @@
         case "thematicBreak":
           return { type: "rule" };
         case "code":
-          return { type: "code", lines: codeLines(node) };
+          return { type: "code", lines: codeLines(node), language: node.lang || "", highlightedHtml: highlightedCodeHtml(node.lang, node.value) };
         case "blockquote":
           quoteDepth++;
           var quote = { type: "quote", blocks: blockChildren(node) };

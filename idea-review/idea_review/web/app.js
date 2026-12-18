@@ -19,6 +19,7 @@
     pointerDown: false,
     waiting: null,
     focusedThread: null,
+    plainCodeBlocks: {},
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -196,6 +197,11 @@
     return state.data && state.data.file.ok ? state.data.file.content : "";
   }
 
+  function inColoredCode(node) {
+    var element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    return !!element && !!element.closest(".code-colored");
+  }
+
   function readDocumentSelection() {
     var selection = window.getSelection();
     if (!selection.rangeCount) {
@@ -203,6 +209,9 @@
     }
     var range = selection.getRangeAt(0);
     if (selection.isCollapsed || !docEl.contains(range.startContainer) || !docEl.contains(range.endContainer)) {
+      return null;
+    }
+    if (inColoredCode(range.startContainer) || inColoredCode(range.endContainer)) {
       return null;
     }
     var start = pointToOffset(range.startContainer, range.startOffset);
@@ -424,17 +433,54 @@
       } else if (block.type === "footnoteDefinition") {
         appendFootnoteDefinition(parent, block, context);
       } else if (block.type === "code") {
-        var pre = el("pre");
-        block.lines.forEach(function (line) {
-          var row = el("div", { class: "code-line" });
-          appendRun(row, { start: line.start, text: line.text }, context);
-          pre.append(row);
-        });
-        parent.append(pre);
+        appendCodeBlock(parent, block, context);
       } else {
         parent.append(el("hr"));
       }
     });
+  }
+
+  function plainCodeView(block, context) {
+    var pre = el("pre", { class: "code-plain" });
+    block.lines.forEach(function (line) {
+      var row = el("div", { class: "code-line" });
+      appendRun(row, { start: line.start, text: line.text }, context);
+      pre.append(row);
+    });
+    return pre;
+  }
+
+  function codeBlockHasMark(block, context) {
+    var last = block.lines[block.lines.length - 1];
+    var end = last.start + last.text.length;
+    return context.marks.some(function (mark) { return mark.start <= end && mark.end >= block.lines[0].start; });
+  }
+
+  /* A block Prism can colour shows the read-only coloured view by default, or the plain
+     selectable view when the person chose it or a comment thread sits inside the block. The choice
+     is remembered by the block's source offset so it survives re-rendering. */
+  function appendCodeBlock(parent, block, context) {
+    var plain = plainCodeView(block, context);
+    if (block.highlightedHtml === null || block.highlightedHtml === undefined || !block.lines.length) {
+      parent.append(plain);
+      return;
+    }
+    var key = block.lines[0].start;
+    var chosen = state.plainCodeBlocks[key];
+    var showPlain = chosen !== undefined ? chosen : codeBlockHasMark(block, context);
+    var colored = el("pre", { class: "code-colored language-" + block.language.toLowerCase() });
+    colored.innerHTML = block.highlightedHtml;
+    colored.hidden = showPlain;
+    plain.hidden = !showPlain;
+    var toggle = el("button", { class: "code-toggle", type: "button", text: showPlain ? "Done" : "Comment" });
+    toggle.addEventListener("click", function () {
+      var nowPlain = !colored.hidden;
+      state.plainCodeBlocks[key] = nowPlain;
+      colored.hidden = !nowPlain;
+      plain.hidden = !nowPlain;
+      toggle.textContent = nowPlain ? "Done" : "Comment";
+    });
+    parent.append(el("div", { class: "code-block" }, colored, plain, toggle));
   }
 
   /* Footnote definitions are gathered into one section after the body. */

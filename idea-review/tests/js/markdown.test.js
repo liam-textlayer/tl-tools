@@ -345,3 +345,26 @@ test("linkAttributes opens http(s) and relative links in a new tab and refuses o
   assert.strictEqual(Markdown.linkAttributes("mailto:a@b.c", base), null);
   assert.strictEqual(Markdown.linkAttributes("", base), null);
 });
+
+test("a diff-python fence carries Prism-coloured HTML and keeps the plain lines at their exact offsets", () => {
+  const content = "intro\n\n```diff-python\n@@ -1 +1 @@\n-def a():\n+def b(x):\n     return 1\n```\n";
+  const [block] = codeBlocks(Markdown.parse(content));
+  assert.strictEqual(block.language, "diff-python");
+  assert.match(block.highlightedHtml, /<span class="token keyword">def<\/span>/);
+  assert.match(block.highlightedHtml, /class="token deleted-sign deleted language-python"/);
+  assert.match(block.highlightedHtml, /class="token inserted-sign inserted language-python"/);
+  assert.match(block.highlightedHtml, /class="token coord"/);
+  assert.deepStrictEqual(block.lines.map((line) => line.text), ["@@ -1 +1 @@", "-def a():", "+def b(x):", "     return 1"]);
+  block.lines.forEach((line) => assert.strictEqual(content.substr(line.start, line.text.length), line.text));
+});
+
+test("plain and aliased languages are coloured, unknown or missing languages are not", () => {
+  const html = (fence) => codeBlocks(Markdown.parse("```" + fence + "\nx = 1\n```\n"))[0].highlightedHtml;
+  assert.match(html("python"), /token number/);
+  assert.match(html("py extra words"), /token number/);
+  assert.match(codeBlocks(Markdown.parse("```diff\n+x\n```\n"))[0].highlightedHtml, /token inserted-sign/);
+  assert.strictEqual(html("nosuchlang"), null);
+  assert.strictEqual(html("diff-nosuchlang"), null);
+  assert.strictEqual(html("extend"), null);
+  assert.strictEqual(html(""), null);
+});

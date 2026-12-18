@@ -3,7 +3,8 @@
 line-by-line review.
 
 Each changed file becomes a `## path` section, and each hunk of that file
-becomes a fenced `diff` code block, so a Markdown reviewer can attach a
+becomes a fenced `diff-<language>` code block (plain `diff` when the file's
+language is unknown), so a Markdown reviewer can attach a
 comment to any single changed line.
 
 Usage: diff_to_md.py BASE HEAD -o OUT.md [--title TEXT] [--url URL]
@@ -33,6 +34,45 @@ EXIT_NO_CHANGES = 2
 FILE_HEADER_PREFIX = "diff --git "
 HUNK_HEADER_PREFIX = "@@"
 BACKTICK_RUN = re.compile(r"`+")
+
+LANGUAGE_BY_EXTENSION = {
+    ".py": "python",
+    ".pyi": "python",
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".jsx": "jsx",
+    ".tsx": "tsx",
+    ".json": "json",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "bash",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".md": "markdown",
+    ".markdown": "markdown",
+    ".css": "css",
+    ".html": "markup",
+    ".htm": "markup",
+    ".xml": "markup",
+    ".svg": "markup",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".sql": "sql",
+    ".toml": "toml",
+}
+
+
+def language_for_path(path):
+    """Return the Prism language name for a file path, or None when unknown."""
+    name = Path(path).name.lower()
+    if name == "dockerfile" or name.startswith("dockerfile.") or name.endswith(".dockerfile"):
+        return "docker"
+    return LANGUAGE_BY_EXTENSION.get(Path(name).suffix)
 
 
 class GitFailed(Exception):
@@ -86,6 +126,11 @@ class FileDiff:
         if self.is_renamed:
             return "renamed"
         return "modified"
+
+    @property
+    def language(self):
+        """Prism language of the file, taken from its old path when deleted."""
+        return language_for_path(self.old_path if self.is_deleted else self.new_path)
 
     @property
     def heading(self):
@@ -167,11 +212,12 @@ def parse_diff(diff_text):
     return files
 
 
-def fenced_diff_block(hunk):
+def fenced_diff_block(hunk, language):
     body = "\n".join(hunk)
     longest_run = max((len(run) for run in BACKTICK_RUN.findall(body)), default=0)
     fence = "`" * max(MIN_FENCE_LENGTH, longest_run + 1)
-    return f"{fence}diff\n{body}\n{fence}"
+    info_string = f"diff-{language}" if language else "diff"
+    return f"{fence}{info_string}\n{body}\n{fence}"
 
 
 def render_file(file_diff):
@@ -191,7 +237,7 @@ def render_file(file_diff):
         sections.append(
             f"Mode changed from {file_diff.old_mode} to {file_diff.new_mode}"
         )
-    sections.extend(fenced_diff_block(hunk) for hunk in file_diff.hunks)
+    sections.extend(fenced_diff_block(hunk, file_diff.language) for hunk in file_diff.hunks)
     return sections
 
 
