@@ -137,8 +137,10 @@ working as usual. The agent also keeps the page's task list with `idea-review ta
 The skill passes `--transcript` the session log recorded in the session's marker, so the page
 shows the conversation and recent activity beside it.
 
-Four hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
-has linked them into `~/.claude/hooks`); they do nothing in a session that has not run `/status-page`.
+Four hooks keep the page current. `./install` links them into `~/.claude/hooks` and adds any that
+`~/.claude/settings.json` does not already run (writing `settings.json.bak-<timestamp>` first; a file that
+is not valid JSON is left alone). The snippet below shows the entries it adds, for reference or for adding
+by hand; the hooks do nothing in a session that has not run `/status-page`.
 The Stop hook blocks the end of a turn until the page has been rewritten and every pending comment is
 answered, and allows stopping when idea-review cannot be reached. The hooks also keep
 `claude-state.json` (`{"state": "working" or "idle", "at": epoch seconds}`) beside the page, and the page
