@@ -11,10 +11,11 @@ import os
 import threading
 
 # $ per million tokens: (input, output, cache write 5m, cache write 1h, cache read), keyed by model id prefix.
-# Check the rates against platform.claude.com/docs/en/pricing; claude-sonnet-5 is an introductory rate.
+# Rates checked 2026-12-18 against https://platform.claude.com/docs/en/about-claude/pricing; claude-sonnet-5 is an introductory rate.
 MODEL_PRICES = {
     "claude-fable-5": (10.00, 50.00, 12.50, 20.00, 1.00),
     "claude-mythos-5": (10.00, 50.00, 12.50, 20.00, 1.00),
+    "claude-opus-5-5": (4.00, 20.00, 5.00, 8.00, 0.20),
     "claude-opus-5": (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-7": (5.00, 25.00, 6.25, 10.00, 0.50),
@@ -22,20 +23,36 @@ MODEL_PRICES = {
     "claude-opus-4-5": (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-1": (15.00, 75.00, 18.75, 30.00, 1.50),
     "claude-opus-4-0": (15.00, 75.00, 18.75, 30.00, 1.50),
+    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 4.00, 0.10),
     "claude-sonnet-5": (2.00, 10.00, 2.50, 4.00, 0.20),
     "claude-sonnet-4-6": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-sonnet-4-5": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-sonnet-4-0": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-haiku-4-5": (1.00, 5.00, 1.25, 2.00, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.20, 0.01),
+}
+
+# Models whose every token in a response is billed at these rates once the response's prompt (all input tokens, cached or not) exceeds the threshold.
+LONG_PROMPT_THRESHOLD = 100_000
+LONG_PROMPT_PRICES = {
+    "claude-haiku-5-5": (0.50, 2.50, 0.625, 1.00, 0.05),
 }
 
 TOKEN_KINDS = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read")
 
 
-def price_for(model):
-    """The price tuple of the longest price-table prefix of the model id, or None for an unknown model."""
+def price_for(model, prompt_tokens=0):
+    """The price tuple of the longest price-table prefix of the model id, or None for an unknown model.
+
+    A response with more than LONG_PROMPT_THRESHOLD prompt tokens uses the long-prompt rates when the model has them.
+    """
     matches = [prefix for prefix in MODEL_PRICES if model.startswith(prefix)]
-    return MODEL_PRICES[max(matches, key=len)] if matches else None
+    if not matches:
+        return None
+    prefix = max(matches, key=len)
+    if prompt_tokens > LONG_PROMPT_THRESHOLD and prefix in LONG_PROMPT_PRICES:
+        return LONG_PROMPT_PRICES[prefix]
+    return MODEL_PRICES[prefix]
 
 
 def _count(value):
@@ -92,22 +109,27 @@ def summarise_responses(responses):
     """The cost summary of a collection of (model, tokens) responses."""
     models = {}
     for model, tokens in responses:
-        entry = models.setdefault(model, dict.fromkeys(TOKEN_KINDS, 0))
+        entry = models.setdefault(model, {"tokens": dict.fromkeys(TOKEN_KINDS, 0), "usd": 0.0, "priced": True})
         for kind in TOKEN_KINDS:
-            entry[kind] += tokens[kind]
+            entry["tokens"][kind] += tokens[kind]
+        prompt_tokens = tokens["input"] + tokens["cache_write_5m"] + tokens["cache_write_1h"] + tokens["cache_read"]
+        price = price_for(model, prompt_tokens)
+        if price is None:
+            entry["priced"] = False
+        else:
+            entry["usd"] += sum(tokens[kind] * rate for kind, rate in zip(TOKEN_KINDS, price)) / 1_000_000
     total_tokens = 0
     total_usd = 0.0
     partial = False
     by_model = {}
-    for model, tokens in sorted(models.items()):
-        price = price_for(model)
+    for model, entry in sorted(models.items()):
+        tokens = entry["tokens"]
         model_tokens = sum(tokens.values())
         total_tokens += model_tokens
-        usd = None
-        if price is None:
+        usd = entry["usd"] if entry["priced"] else None
+        if usd is None:
             partial = True
         else:
-            usd = sum(tokens[kind] * rate for kind, rate in zip(TOKEN_KINDS, price)) / 1_000_000
             total_usd += usd
         by_model[model] = {**tokens, "tokens": model_tokens, "usd": usd}
     return {"usd": total_usd, "tokens": total_tokens, "partial": partial, "models": by_model}

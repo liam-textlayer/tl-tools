@@ -35,11 +35,11 @@ class SessionCostTests(unittest.TestCase):
     def test_known_answer_across_session_and_subagent(self):
         cost = SessionCostReader(self.path).read()
         self.assertEqual(cost["tokens"], 303000 + 4510 + 1100000 + 1000)
-        self.assertEqual(round(cost["usd"], 2), 5.69)
+        self.assertEqual(round(cost["usd"], 2), 5.41)
         self.assertTrue(cost["partial"])
         opus = cost["models"]["claude-opus-5-5"]
         self.assertEqual((opus["input"], opus["output"], opus["cache_write_5m"], opus["cache_write_1h"], opus["cache_read"]), (1010, 2500, 4000, 100000, 200000))
-        self.assertAlmostEqual(opus["usd"], 1.19255)
+        self.assertAlmostEqual(opus["usd"], 0.91404)
         self.assertAlmostEqual(cost["models"]["claude-sonnet-4-6-20260101"]["usd"], 4.5)
         self.assertIsNone(cost["models"]["claude-mystery-9"]["usd"])
         self.assertEqual(cost["models"]["claude-mystery-9"]["tokens"], 1000)
@@ -48,7 +48,31 @@ class SessionCostTests(unittest.TestCase):
         self._write(self.path, [FIRST_RESPONSE])
         cost = SessionCostReader(self.path).read()
         self.assertFalse(cost["partial"])
-        self.assertAlmostEqual(cost["usd"], 5.655)
+        self.assertAlmostEqual(cost["usd"], 5.384)
+
+    def test_opus_5_5_known_answer(self):
+        self._write(self.path, [_response("msg_o", "claude-opus-5-5", {"input_tokens": 1000000, "output_tokens": 100000, "cache_read_input_tokens": 1000000})])
+        os.remove(self.subagent_path)
+        self.assertAlmostEqual(SessionCostReader(self.path).read()["usd"], 6.20)
+
+    def test_haiku_5_5_short_prompt_uses_base_rates(self):
+        self._write(self.path, [_response("msg_h", "claude-haiku-5-5", {"input_tokens": 50000, "output_tokens": 10000})])
+        os.remove(self.subagent_path)
+        cost = SessionCostReader(self.path).read()
+        self.assertAlmostEqual(cost["usd"], 0.01)
+        self.assertFalse(cost["partial"])
+
+    def test_haiku_5_5_long_prompt_counting_cache_reads_uses_higher_rates(self):
+        self._write(self.path, [_response("msg_h", "claude-haiku-5-5", {"input_tokens": 50000, "cache_read_input_tokens": 60000, "output_tokens": 10000})])
+        os.remove(self.subagent_path)
+        self.assertAlmostEqual(SessionCostReader(self.path).read()["usd"], 0.053)
+
+    def test_haiku_5_5_tier_is_chosen_per_response(self):
+        short = _response("msg_a", "claude-haiku-5-5", {"input_tokens": 50000, "output_tokens": 10000})
+        long = _response("msg_b", "claude-haiku-5-5", {"input_tokens": 50000, "cache_read_input_tokens": 60000, "output_tokens": 10000})
+        self._write(self.path, [short, long])
+        os.remove(self.subagent_path)
+        self.assertAlmostEqual(SessionCostReader(self.path).read()["usd"], 0.063)
 
     def test_changed_log_is_read_again(self):
         reader = SessionCostReader(self.path)
