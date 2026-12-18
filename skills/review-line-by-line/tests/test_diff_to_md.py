@@ -284,5 +284,106 @@ class FailureTest(GitRepoTestCase):
         self.assertFalse(self.output.exists())
 
 
+class WorktreeModeTest(GitRepoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write("kept.txt", NUMBERED_LINES)
+        self.commit_all("base")
+        self.git("branch", "feature")
+        self.worktree = Path(self._temp_dir.name) / "feature-worktree"
+        self.git("worktree", "add", "-q", str(self.worktree), "feature")
+
+    def worktree_git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.worktree, env=GIT_ENV, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+
+    def run_worktree_script(self, worktree=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "main", "--worktree", str(worktree or self.worktree),
+             "-o", str(self.output)],
+            cwd=self.repo, env=GIT_ENV, capture_output=True, text=True,
+        )
+
+    def test_uncommitted_modification_and_staged_new_file_appear(self):
+        (self.worktree / "kept.txt").write_text(NUMBERED_LINES.replace("line 5\n", "line five\n"))
+        (self.worktree / "fresh.txt").write_text("brand new\n")
+        self.worktree_git("add", "-A")
+
+        result = self.run_worktree_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = self.output.read_text()
+        self.assertIn("## kept.txt", text)
+        self.assertIn("+line five", text)
+        self.assertIn("## fresh.txt", text)
+        self.assertIn("+brand new", text)
+
+    def test_header_names_the_working_copy(self):
+        (self.worktree / "fresh.txt").write_text("brand new\n")
+        self.worktree_git("add", "-A")
+
+        self.run_worktree_script()
+
+        self.assertTrue(self.output.read_text().startswith(
+            "# sample-repo: main...feature (working copy)\n\n## fresh.txt"
+        ))
+
+    def test_changes_made_on_base_after_branching_are_ignored(self):
+        self.write("on_main.txt", "main only\n")
+        self.commit_all("main moves on")
+        (self.worktree / "fresh.txt").write_text("brand new\n")
+        self.worktree_git("add", "-A")
+
+        self.run_worktree_script()
+
+        text = self.output.read_text()
+        self.assertNotIn("on_main.txt", text)
+        self.assertIn("fresh.txt", text)
+
+    def test_committed_and_uncommitted_changes_are_both_included(self):
+        (self.worktree / "committed.txt").write_text("committed\n")
+        self.worktree_git("add", "-A")
+        self.worktree_git("commit", "-q", "-m", "work")
+        (self.worktree / "pending.txt").write_text("pending\n")
+        self.worktree_git("add", "-A")
+
+        self.run_worktree_script()
+
+        text = self.output.read_text()
+        self.assertIn("committed.txt", text)
+        self.assertIn("pending.txt", text)
+
+    def test_untouched_worktree_exits_2(self):
+        result = self.run_worktree_script()
+
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.output.exists())
+
+    def test_bad_worktree_path_fails_and_writes_nothing(self):
+        result = self.run_worktree_script(Path(self._temp_dir.name) / "missing")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(result.returncode, 2)
+        self.assertTrue(result.stderr.strip())
+        self.assertFalse(self.output.exists())
+
+    def test_head_and_worktree_together_are_rejected(self):
+        result = self.run_script("main", "feature", "--worktree", str(self.worktree))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.output.exists())
+
+    def test_neither_head_nor_worktree_is_rejected(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "main", "-o", str(self.output)],
+            cwd=self.repo, env=GIT_ENV, capture_output=True, text=True,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
