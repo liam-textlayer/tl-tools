@@ -176,3 +176,11 @@ test("enterKeyAction maps Ctrl+Shift+Enter to send-all and Ctrl+Enter to save-dr
   assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: false, shiftKey: true }), null);
   assert.strictEqual(Segments.enterKeyAction({ key: "a", ctrlKey: true, shiftKey: true }), null);
 });
+
+test("leadingTitle returns the first line's level-1 heading text or null", () => {
+  assert.strictEqual(Segments.leadingTitle("# My session\n\n## Working on"), "My session");
+  assert.strictEqual(Segments.leadingTitle("\n\n# Spaced  \ntext"), "Spaced");
+  assert.strictEqual(Segments.leadingTitle("## Working on"), null);
+  assert.strictEqual(Segments.leadingTitle("text\n# Later"), null);
+  assert.strictEqual(Segments.leadingTitle("#NoSpace"), null);
+});

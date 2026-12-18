@@ -754,7 +754,9 @@
     var active = data.session.state === "active";
     $("show-changes").setAttribute("aria-pressed", String(state.showChanges));
     $("removed-option").hidden = !state.showChanges;
-    $("file-name").textContent = data.session.file;
+    var title = data.file.ok ? Segments.leadingTitle(data.file.content) : null;
+    $("file-name").textContent = title || data.session.file;
+    document.title = title || "Idea review";
     var badge = $("session-state");
     badge.textContent = active ? "Active" : "Stopped";
     badge.className = "badge " + (active ? "ok" : "stopped");

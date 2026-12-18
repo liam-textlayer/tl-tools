@@ -163,7 +163,20 @@
     return event.shiftKey ? "send-all" : "save-draft";
   }
 
-  var api = { enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** The text of the document's leading level-1 heading (first non-blank line), or null when the document does not start with one. */
+  function leadingTitle(content) {
+    var lines = content.split("\n");
+    for (var index = 0; index < lines.length; index++) {
+      if (lines[index].trim() === "") {
+        continue;
+      }
+      var match = /^# +(\S.*)$/.exec(lines[index].replace(/\r$/, ""));
+      return match ? match[1].trim() : null;
+    }
+    return null;
+  }
+
+  var api = { leadingTitle: leadingTitle, enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

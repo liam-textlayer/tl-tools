@@ -11,7 +11,9 @@ Launcher: the `idea-review` file in the parent folder of this skill's real locat
 
 ## 1. Create the page
 
-If `ROOT/STATUS.md` is missing, create it with exactly these sections and nothing else:
+If `ROOT/STATUS.md` is missing, create it with a title line and exactly these sections and nothing else:
+
+    # <session name>
 
     ## Working on
 
@@ -21,7 +23,7 @@ If `ROOT/STATUS.md` is missing, create it with exactly these sections and nothin
 
     ## Recently settled
 
-Fill them in from the session so far. `Needs your input` holds numbered questions for the user.
+Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. Fill the sections in from the session so far. `Needs your input` holds numbered questions for the user.
 
 ## 2. Start the server
 
@@ -59,6 +61,7 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 ## 5. Standing rules for the rest of the session
 
 - Rewrite `ROOT/STATUS.md` before ending every turn so it matches where the work stands. A Stop hook blocks the turn's end otherwise.
+- Keep the `# <session name>` first line. Keep the name unless the user asks for a new one, and change it when they ask, in the terminal or in a comment. An existing page without a name gets one added the next time you rewrite it.
 - Keep it short: a few lines per section, written for someone glancing at it.
 - `Working on` says what the session is trying to achieve. `Right now` says what you are doing at this moment, or that you are waiting. `Needs your input` lists only questions you cannot proceed without, numbered. `Recently settled` keeps only the latest few decisions, each in one line.
 - When the user answers a question, move it to `Recently settled` and drop the oldest entries beyond the latest few.
