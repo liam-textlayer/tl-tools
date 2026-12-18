@@ -33,6 +33,17 @@
   <div id="threads-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comment threads" aria-controls="threads" tabindex="0"></div>
   <aside id="threads" aria-label="Comment threads"></aside>
 </main>
+<aside id="session-panel" aria-label="Claude Code session" hidden>
+  <div class="panel-head">
+    <strong>Session</strong>
+    <span id="session-note" class="session-note"></span>
+    <button id="session-toggle" type="button" aria-expanded="true" aria-controls="session-body">Hide</button>
+  </div>
+  <div id="session-body">
+    <section aria-label="Conversation"><h2>Conversation</h2><div id="session-conversation"></div></section>
+    <section aria-label="Activity"><h2>Activity</h2><div id="session-activity"></div></section>
+  </div>
+</aside>
 <aside id="resolved-panel" aria-label="Resolved threads" hidden>
   <div class="panel-head">
     <strong>Resolved</strong>

@@ -25,11 +25,15 @@ Fill them in from the session so far. `Needs your input` holds numbered question
 
 ## 2. Start the server
 
+First find this session's log. Among the files in `~/.claude/hooks/.status-page-sessions/`, take the marker (JSON) whose `cwd` equals the current directory, the most recently modified if several, and read its `transcript_path` as `TRANSCRIPT`. If no marker matches or the log file does not exist, start without it and tell the user the session panel will not appear.
+
 Run as a background Bash task (`run_in_background`), keeping its task id:
 
-`IR serve STATUS.md --root ROOT --resume --open`
+`IR serve STATUS.md --root ROOT --resume --open --transcript TRANSCRIPT`
 
-Read the task's output until a line `{"ok": true, "type": "serving", "url": ...}` appears (re-read a few times, briefly). If the task exits or prints an error instead, report the error and stop; do not wait. Tell the user the page URL, that they can select text to comment and press **Send** to hand comments to you, and that the terminal still works as usual.
+(leave out `--transcript TRANSCRIPT` when there is none).
+
+Read the task's output until a line `{"ok": true, "type": "serving", "url": ...}` appears (re-read a few times, briefly). If the task exits or prints an error instead, report the error and stop; do not wait. Tell the user the page URL, that they can select text to comment and press **Send** to hand comments to you, that a Session panel under the page shows this conversation and recent activity (when a log was found), and that the terminal still works as usual.
 
 ## 3. Catch up, then loop
 

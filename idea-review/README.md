@@ -5,7 +5,7 @@ The tool never writes the reviewed file.
 
 ## Start
 
-    ./idea-review serve docs/plan.md [--root DIR] [--port N] [--resume] [--open]
+    ./idea-review serve docs/plan.md [--root DIR] [--port N] [--resume] [--open] [--transcript LOG.jsonl]
 
 The server listens on `127.0.0.1` only (no authentication) and prints its URL. State lives in
 `<root>/.idea-review/<file>.db` (SQLite), one database per file, with the file's folders kept
@@ -117,6 +117,9 @@ extensions, checked in as `idea_review/web/vendor/markdown-lib.js`. After changi
 `Needs your input` and `Recently settled`. The page is served by this tool; comment on it as above
 and the terminal keeps working as usual.
 
+The skill passes `--transcript` the session log recorded in the session's marker, so the page
+shows the conversation and recent activity beside it.
+
 Three hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
 has linked them into `~/.claude/hooks`); they do nothing in a session that has not run `/status-page`.
 The Stop hook blocks the end of a turn until the page has been rewritten and every pending comment is
@@ -144,6 +147,18 @@ answered, and allows stopping when idea-review cannot be reached.
   }
 }
 ```
+
+### Session panel
+
+`serve --transcript PATH` takes a Claude Code session log (JSONL) and shows a collapsible **Session** panel
+under the page, refreshed every 3 seconds; without the option there is no panel. **Conversation** lists the
+user's typed messages and Claude's text replies, oldest first, the last 40 (each cut to 2000 characters);
+tool calls and results, system and meta entries, injected skill text and side-thread entries are left out.
+**Activity** lists the last 15 steps, newest first, with their time: each tool call as one line (the tool
+name and its main argument, cut to 160 characters) and Claude's reasoning text where the log has it (cut to
+400 characters). Only the last 4 MiB of the log is read. Lines that do not parse are skipped, and a log that
+cannot be read gives empty lists and a note in the panel header. The panel is fed by the read-only route
+`GET /_idea-review/api/session`, which answers `{"enabled": false}` without `--transcript`.
 
 ## Tests
 

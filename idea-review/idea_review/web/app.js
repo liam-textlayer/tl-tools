@@ -5,6 +5,7 @@
   "use strict";
 
   var POLL_MILLISECONDS = 1200;
+  var SESSION_POLL_MILLISECONDS = 3000;
   var QUOTE_PREVIEW_CHARS = 240;
 
   var state = {
@@ -896,6 +897,64 @@
   });
 
   poll();
+
+  /* ---- Claude Code session panel ---------------------------------------------- */
+
+  var sessionPanelEl = $("session-panel");
+  var sessionBodyEl = $("session-body");
+  var sessionOpen = true;
+
+  function formatClock(iso) {
+    var date = new Date(iso);
+    return isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function renderSession(payload) {
+    $("session-note").textContent = payload.error || "";
+    var conversationEl = $("session-conversation");
+    var activityEl = $("session-activity");
+    var stickToEnd = conversationEl.parentNode.scrollHeight - conversationEl.parentNode.scrollTop - conversationEl.parentNode.clientHeight < 40;
+    conversationEl.replaceChildren.apply(conversationEl, payload.conversation.map(function (message) {
+      return el("div", { class: "session-message " + message.role },
+        el("div", { class: "meta" }, el("strong", { text: message.role === "user" ? "You" : "Claude" }), el("time", { text: formatClock(message.time) })),
+        el("p", { class: "body", text: message.text }));
+    }));
+    activityEl.replaceChildren.apply(activityEl, payload.activity.map(function (step) {
+      return el("div", { class: "session-step " + step.kind }, el("time", { text: formatClock(step.time) }), el("span", { text: step.text }));
+    }));
+    if (stickToEnd) {
+      conversationEl.parentNode.scrollTop = conversationEl.parentNode.scrollHeight;
+    }
+  }
+
+  function pollSession() {
+    fetch(APP_ROUTE_PREFIX + "/api/session")
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        if (!payload.ok || !payload.enabled) {
+          return false;
+        }
+        sessionPanelEl.hidden = false;
+        renderSession(payload);
+        return true;
+      })
+      .catch(function () { return true; })
+      .then(function (keepPolling) {
+        if (keepPolling) {
+          setTimeout(pollSession, SESSION_POLL_MILLISECONDS);
+        }
+      });
+  }
+
+  $("session-toggle").addEventListener("click", function () {
+    sessionOpen = !sessionOpen;
+    sessionBodyEl.hidden = !sessionOpen;
+    this.textContent = sessionOpen ? "Hide" : "Show";
+    this.setAttribute("aria-expanded", String(sessionOpen));
+  });
+
+  pollSession();
+
   /* ---- table of contents ------------------------------------------------------- */
 
   var TOC_OPEN_KEY = "idea-review.tocOpen";

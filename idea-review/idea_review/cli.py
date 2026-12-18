@@ -70,6 +70,7 @@ def _build_parser():
     serve.add_argument("file")
     serve.add_argument("--port", type=int, default=0, help="listen port on 127.0.0.1 (default: random free port)")
     serve.add_argument("--resume", action="store_true", help="reactivate a stopped session")
+    serve.add_argument("--transcript", default=None, help="Claude Code session log (JSONL) to show beside the page")
     serve.add_argument("--open", action="store_true", dest="open_browser", help="open the URL in a browser")
 
     def add_file_option(sub, required=True):
@@ -124,7 +125,7 @@ def _run_serve(args):
     else:
         content, sha = read_review_file(root, relative)
     session, created = store.open_session(content, sha, args.resume)
-    server = ReviewServer(args.port, ReviewService(root, relative))
+    server = ReviewServer(args.port, ReviewService(root, relative), args.transcript)
     _emit(
         {
             "ok": True,

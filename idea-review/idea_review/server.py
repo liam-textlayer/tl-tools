@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote
 from .errors import ReviewError
 from .files import STATE_DIRECTORY, read_review_file, real_root, resolve_review_path
 from .service import ReviewService
+from .session_log import SessionLogReader
 from .store import ReviewStore
 
 APP_ROUTE_PREFIX = "/_idea-review"
@@ -250,6 +251,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
             elif path.startswith(FILES_ROUTE_PREFIX):
                 self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):], query)
+            elif path == APP_ROUTE_PREFIX + "/api/session":
+                self._send_json(200, self.server.session_payload())
             elif path == APP_ROUTE_PREFIX + "/api/state":
                 since = parse_qs(query).get("since", [None])[0]
                 self._send_json(200, {"ok": True, **self._document_service(query).browser_state(since)})
@@ -309,9 +312,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
 class ReviewServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, service):
+    def __init__(self, port, service, transcript_path=None):
         super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
         self.service = service
+        self._session_log = SessionLogReader(transcript_path) if transcript_path else None
         self._document_services = {service.file: service}
         self._document_services_lock = threading.Lock()
 
@@ -321,6 +325,12 @@ class ReviewServer(ThreadingHTTPServer):
             if file not in self._document_services:
                 self._document_services[file] = ReviewService(self.service.root, file)
             return self._document_services[file]
+
+    def session_payload(self):
+        """The Claude Code session shown beside the page, or a note that none was given to serve."""
+        if self._session_log is None:
+            return {"ok": True, "enabled": False}
+        return {"ok": True, "enabled": True, **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])
