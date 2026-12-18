@@ -7,11 +7,15 @@ non-zero if any item failed."""
 
 import ast
 import runpy
+import shutil
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 HOME = Path.home()
+CODEFLOW_CHECKOUT = HOME / ".local" / "share" / "tl-tools" / "codeflow"
 GUIDELINES_FILE = "coding-guidelines.md"
 RENDERED_AGENTS = ("implementer.md", "phase-worker.md")
 BIN_SCRIPTS = ("clauder", "claudes", "claudes-from", "harness-from", "pi-write", "pic")
@@ -113,6 +117,20 @@ def check_bin(mode: str) -> None:
         check_absent(HOME / "bin", ["sidecar"])
 
 
+def check_codeflow() -> None:
+    report(CODEFLOW_CHECKOUT.is_dir(), f"{CODEFLOW_CHECKOUT} exists")
+
+    pyproject = CODEFLOW_CHECKOUT / "pyproject.toml"
+    scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"] if pyproject.is_file() else {}
+    report(bool(scripts), f"{pyproject} declares console scripts")
+    for command in sorted(scripts):
+        found = shutil.which(command)
+        report(found is not None, f"{command} is on PATH ({found})")
+        if found is not None:
+            result = subprocess.run([found, "--help"], capture_output=True)
+            report(result.returncode == 0, f"{command} --help exits 0")
+
+
 def check_no_dangling_links() -> None:
     dests = [
         HOME / ".claude" / "skills", HOME / ".claude" / "hooks", HOME / ".claude" / "agents",
@@ -153,6 +171,7 @@ def main() -> None:
     check_bin(sys.argv[1])
     check_no_dangling_links()
     check_prompt_files()
+    check_codeflow()
 
     print(f"\n{failures} check(s) failed" if failures else "\nall checks passed")
     sys.exit(1 if failures else 0)
