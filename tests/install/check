@@ -18,7 +18,7 @@ HOME = Path.home()
 CODEFLOW_CHECKOUT = HOME / ".local" / "share" / "tl-tools" / "codeflow"
 GUIDELINES_FILE = "coding-guidelines.md"
 RENDERED_AGENTS = ("implementer.md", "phase-worker.md")
-BIN_SCRIPTS = ("clauder", "claudes", "claudes-from", "harness-from", "pi-write", "pic")
+BIN_SCRIPTS = ("clauder", "claudes", "claudec", "claudes-from", "harness-from", "pi-write", "pic")
 SCRIPTS_WITH_PATH_CONSTANTS = ("claudes", "clauder", "pic")
 PROMPT_FILES_FROM_BIN = (
     "system-prompts/orchestrator.md",

@@ -1,5 +1,5 @@
 #!/bin/sh
 # Start a new `claudes` session that continues an earlier Claude Code session
 # from the current directory.
-# Usage: claudes-from <session-id-prefix> [-n N] [--print] [claudes args...]
+# Usage: claudes-from <session-id-prefix> [-n N] [--print] [--then INSTRUCTION] [claudes args...]
 exec harness-from claudes "$@"

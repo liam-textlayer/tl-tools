@@ -1065,6 +1065,72 @@
     $("claude-status-text").textContent = label ? label.text : "";
   }
 
+  /* ---- recycling the Claude Code session ----------------------------------------- */
+
+  var recycleButtonEl = $("recycle");
+  var recycleStatusEl = $("recycle-status");
+  var recycleKey = null;
+  var recycleHandedOverToClaudec = false;
+
+  function copyButtonFor(text) {
+    var button = el("button", { type: "button", text: "Copy" });
+    button.addEventListener("click", function () {
+      navigator.clipboard.writeText(text).then(function () {
+        button.textContent = "Copied";
+        setTimeout(function () { button.textContent = "Copy"; }, 1500);
+      });
+    });
+    return button;
+  }
+
+  function cancelRecycleButton() {
+    var button = el("button", { type: "button", text: "Cancel" });
+    button.addEventListener("click", function () {
+      post("/api/recycle/cancel").catch(function (error) { showBanner(error.message, true); });
+    });
+    return button;
+  }
+
+  /* Rebuilt only when what it shows changes, so a Copy button keeps its "Copied" label between polls. */
+  function renderRecycle(payload) {
+    var key = [payload.enabled, payload.recycle, payload.claudec, payload.sessionId].join("|");
+    if (key === recycleKey) {
+      return;
+    }
+    recycleKey = key;
+    recycleHandedOverToClaudec = payload.recycle === "ready" && payload.claudec;
+    recycleButtonEl.hidden = !payload.enabled || Boolean(payload.recycle);
+    recycleStatusEl.hidden = !payload.enabled || !payload.recycle;
+    if (!payload.recycle) {
+      return;
+    }
+    if (payload.recycle === "requested") {
+      recycleStatusEl.replaceChildren("Handing over…", cancelRecycleButton());
+    } else if (payload.claudec) {
+      recycleStatusEl.replaceChildren("Handed over. A new session is starting and this page reconnects by itself.");
+    } else {
+      var command = "claudes-from " + payload.sessionId;
+      recycleStatusEl.replaceChildren(
+        "Handed over. Quit Claude, then paste this into a terminal in the same folder:",
+        el("code", { text: command }),
+        copyButtonFor(command),
+        cancelRecycleButton());
+    }
+  }
+
+  function renderRecycleServerGone() {
+    if (recycleHandedOverToClaudec) {
+      recycleKey = null;
+      recycleStatusEl.replaceChildren("Waiting for the new session…");
+    }
+  }
+
+  recycleButtonEl.addEventListener("click", function () {
+    if (window.confirm("Recycle this session? Claude writes a handover, this session ends and a fresh one continues from it.")) {
+      act("/api/recycle");
+    }
+  });
+
   function pollSession() {
     fetch(APP_ROUTE_PREFIX + "/api/session")
       .then(function (response) { return response.json(); })
@@ -1073,13 +1139,14 @@
           return;
         }
         renderClaudeStatus(payload.claudeState);
+        renderRecycle(payload);
         claudeSessionId = payload.sessionId || null;
         if (payload.enabled) {
           sessionPanelEl.hidden = false;
           renderSession(payload);
         }
       })
-      .catch(function () {})
+      .catch(renderRecycleServerGone)
       .then(function () { setTimeout(pollSession, SESSION_POLL_MILLISECONDS); });
   }
 

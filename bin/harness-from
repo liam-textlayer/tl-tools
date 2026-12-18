@@ -2,7 +2,7 @@
 """Start a new session of a coding harness that continues an earlier session
 from the current directory, by handing over its last messages and file paths.
 The harness name selects both the session format read and the program launched.
-Usage: harness-from <harness> <session-id-prefix> [-n N] [--print] [harness args...]
+Usage: harness-from <harness> <session-id-prefix> [-n N] [--print] [--then INSTRUCTION] [harness args...]
 Harnesses: claudes, claude (Claude Code sessions); pi, pi-write (pi sessions)."""
 
 import datetime
@@ -18,6 +18,9 @@ MESSAGE_CHAR_LIMIT = 4000
 TOTAL_CHAR_LIMIT = 30000
 LISTING_LENGTH = 10
 PROMPT_PREVIEW_CHARS = 100
+DEFAULT_FIRST_INSTRUCTION = (
+    "Reply in one line confirming you have the context, then wait for my direction."
+)
 
 
 def format_time(timestamp):
@@ -281,7 +284,7 @@ def render_messages(messages):
     return "\n\n".join(reversed(blocks))
 
 
-def build_handover(session_format, session_file, records, messages):
+def build_handover(session_format, session_file, records, messages, first_instruction):
     path = session_file
     companion_text = session_format.companion_description(session_file)
     companion_section = f"{companion_text}\n\n" if companion_text else ""
@@ -302,20 +305,25 @@ Last active: {last_active_time(records, session_file)}
 {companion_section}The transcript can be very large. For any broad search, use a subagent rather
 than reading the whole file yourself.
 
-Reply in one line confirming you have the context, then wait for my direction."""
+{first_instruction}"""
 
 
 def parse_arguments(argv):
-    """Split argv into (session prefix, count, print-only flag, passthrough args)."""
+    """Split argv into (session prefix, count, print-only flag, first instruction, passthrough args)."""
     prefix = None
     count = DEFAULT_MESSAGE_COUNT
     print_only = False
+    first_instruction = DEFAULT_FIRST_INSTRUCTION
     passthrough = []
     index = 0
     while index < len(argv):
         argument = argv[index]
         if argument == "-n" and index + 1 < len(argv):
             count = int(argv[index + 1])
+            index += 2
+            continue
+        if argument == "--then" and index + 1 < len(argv):
+            first_instruction = argv[index + 1]
             index += 2
             continue
         if argument == "--print":
@@ -325,7 +333,7 @@ def parse_arguments(argv):
         else:
             passthrough.append(argument)
         index += 1
-    return prefix, count, print_only, passthrough
+    return prefix, count, print_only, first_instruction, passthrough
 
 
 def main():
@@ -338,7 +346,7 @@ def main():
         else:
             print(f"Unknown harness '{harness}'. Known harnesses: {known}", file=sys.stderr)
         sys.exit(1)
-    prefix, count, print_only, passthrough = parse_arguments(sys.argv[2:])
+    prefix, count, print_only, first_instruction, passthrough = parse_arguments(sys.argv[2:])
     folder = session_format.session_folder(Path.cwd())
     session_file = session_format.find_session(folder, prefix) if folder.is_dir() else None
     if session_file is None:
@@ -351,7 +359,7 @@ def main():
         sys.exit(1)
     records = read_records(session_file)
     messages = session_format.conversation_messages(records)[-count:]
-    handover = build_handover(session_format, session_file, records, messages)
+    handover = build_handover(session_format, session_file, records, messages, first_instruction)
     if print_only:
         print(handover)
         return

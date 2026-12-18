@@ -116,7 +116,7 @@ class SessionRouteTests(ReviewTestCase):
         server = self.start_server()
         status, payload = self.fetch_session(server)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, {"ok": True, "enabled": False, "claudeState": None})
+        self.assertEqual(payload, {"ok": True, "enabled": False, "claudeState": None, "recycle": None, "claudec": False})
 
     def write_claude_state(self, text):
         with open(os.path.join(self.root, "claude-state.json"), "w", encoding="utf-8") as handle:

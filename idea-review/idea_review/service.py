@@ -317,6 +317,9 @@ class ReviewService:
     def clear_done_tasks(self):
         return {"cleared": self.store.clear_done_tasks()}
 
+    def request_recycle(self, session_id):
+        return {"event": self.store.record_recycle_request(session_id)}
+
     def stop(self):
         return {"event": self.store.stop_session()}
 

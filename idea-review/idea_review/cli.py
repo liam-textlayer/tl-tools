@@ -1,4 +1,4 @@
-"""Command line entry point: idea-review serve | list | show | reply | new | wait | task.
+"""Command line entry point: idea-review serve | list | show | reply | new | wait | task | recycle-ready.
 
 Every command prints one JSON document. Successes go to stdout; failures go to stderr as
 {"ok": false, "error": {...}}. Exit codes: 0 success, 1 failure, 2 usage error, 3 wait timeout.
@@ -14,7 +14,9 @@ import webbrowser
 
 from .errors import ReviewError
 from .files import read_review_file, real_root, resolve_review_path
-from .server import ReviewServer, serve_forever
+from .server import (
+    ReviewServer, claudec_present, read_recycle, remember_port, remembered_port, serve_forever, write_recycle,
+)
 from .service import ReviewService, list_threads_in_all_files, wait_in_all_files
 from .store import TASK_STATES, ReviewStore
 
@@ -33,6 +35,7 @@ Agent commands (run from the review root, or pass --root; FILE is relative to th
   idea-review task set --file FILE ID open|done|needs_input           change a task's state
   idea-review task edit --file FILE ID TEXT                           change a task's text
   idea-review task list --file FILE                                   every task, in order
+  idea-review recycle-ready --file FILE                               tell the page the handover is written and the session may end
   idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none] block until the human sends, commits or stops; every file when --file is omitted
 Every file under the root with a review session is reachable in the browser at its own path (for example /sources/s1.md).
 Press Ctrl-C to stop this server; the review session itself only ends when the human presses Stop.
@@ -72,7 +75,7 @@ def _build_parser():
 
     serve = add_command("serve", "serve the review browser for FILE")
     serve.add_argument("file")
-    serve.add_argument("--port", type=int, default=0, help="listen port on 127.0.0.1 (default: random free port)")
+    serve.add_argument("--port", type=int, default=0, help="listen port on 127.0.0.1 (default: the port this root used last if free, else a random free port)")
     serve.add_argument("--resume", action="store_true", help="reactivate a stopped session")
     serve.add_argument("--transcript", default=None, help="Claude Code session log (JSONL) to show beside the page")
     serve.add_argument("--open", action="store_true", dest="open_browser", help="open the URL in a browser")
@@ -119,6 +122,9 @@ def _build_parser():
     task_edit.add_argument("text")
     add_task_action("list", "list every task")
 
+    recycle_ready = add_command("recycle-ready", "mark the requested session handover as done")
+    add_file_option(recycle_ready)
+
     wait = add_command("wait", "wait for send, commit or stop events")
     add_file_option(wait, required=False)
     wait.add_argument("--after", default=None,
@@ -131,6 +137,18 @@ def _build_parser():
 
 def _raise_interrupt(signal_number, frame):
     raise KeyboardInterrupt()
+
+
+def _bind_server(root, requested_port, service, transcript):
+    """A server on the requested port, or when none was requested on the root's last port if it is free, else a random one."""
+    if requested_port == 0:
+        previous = remembered_port(root)
+        if previous is not None:
+            try:
+                return ReviewServer(previous, service, transcript)
+            except OSError:
+                pass
+    return ReviewServer(requested_port, service, transcript)
 
 
 def _run_serve(args):
@@ -148,7 +166,8 @@ def _run_serve(args):
     else:
         content, sha = read_review_file(root, relative)
     session, created = store.open_session(content, sha, args.resume)
-    server = ReviewServer(args.port, ReviewService(root, relative), args.transcript)
+    server = _bind_server(root, args.port, ReviewService(root, relative), args.transcript)
+    remember_port(root, server.server_address[1])
     _emit(
         {
             "ok": True,
@@ -200,6 +219,16 @@ def _run_task(service, args):
     return service.list_tasks()
 
 
+def _run_recycle_ready(service, args):
+    root = real_root(args.root)
+    service.store.session()
+    recorded = read_recycle(root)
+    if recorded is None:
+        raise ReviewError("no_recycle_request", "No handover has been requested")
+    write_recycle(root, "ready", recorded["session_id"], recorded["at"])
+    return {"session_id": recorded["session_id"], "claudec": claudec_present(root)}
+
+
 def _run(args):
     if args.command == "serve":
         return _run_serve(args)
@@ -216,6 +245,8 @@ def _run(args):
         result = service.agent_new_thread(args.first_line, args.last_line, args.message)
     elif args.command == "task":
         result = _run_task(service, args)
+    elif args.command == "recycle-ready":
+        result = _run_recycle_ready(service, args)
     else:
         result = service.wait(_parse_file_cursor(args.after), _parse_wait_timeout(args.timeout))
         _emit({"ok": True, **result})

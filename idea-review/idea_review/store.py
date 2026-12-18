@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 """
 
+EVENTS_TABLE = """
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL CHECK (type IN ('send', 'commit', 'stop', 'recycle')),
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS session (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -76,13 +85,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL,
     sent_at TEXT
 );
-CREATE TABLE IF NOT EXISTS events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK (type IN ('send', 'commit', 'stop')),
-    payload TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-""" + TASKS_TABLE
+""" + EVENTS_TABLE + TASKS_TABLE
 
 
 def _now():
@@ -269,10 +272,16 @@ class ReviewStore:
 
     @staticmethod
     def _add_missing_columns(connection):
-        """Upgrade a database created before the session had a manual name."""
+        """Upgrade a database created before the session had a manual name or the recycle event type."""
         columns = [row["name"] for row in connection.execute("PRAGMA table_info(session)")]
         if "name" not in columns:
             connection.execute("ALTER TABLE session ADD COLUMN name TEXT")
+        events_sql = connection.execute("SELECT sql FROM sqlite_master WHERE name = 'events'").fetchone()["sql"]
+        if "'recycle'" not in events_sql:
+            connection.execute("ALTER TABLE events RENAME TO events_before_recycle")
+            connection.execute(EVENTS_TABLE)
+            connection.execute("INSERT INTO events SELECT id, type, payload, created_at FROM events_before_recycle")
+            connection.execute("DROP TABLE events_before_recycle")
 
     @staticmethod
     def _task_view(row):
@@ -516,6 +525,11 @@ class ReviewStore:
             )
             payload = {"version_id": cursor.lastrowid, "sha256": sha256, **stats}
             return self._insert_event(connection, "commit", payload)
+
+    def record_recycle_request(self, session_id):
+        """Record that the human asked for the Claude Code session to be handed over; returns the event."""
+        with self._write() as connection:
+            return self._insert_event(connection, "recycle", {"session_id": session_id})
 
     def stop_session(self):
         """End the review and record the terminal stop event; returns the event."""
