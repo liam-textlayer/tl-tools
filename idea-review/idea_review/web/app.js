@@ -909,6 +909,21 @@
     return isNaN(date.getTime()) ? "" : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
+  /* Each message is parsed on its own, so a truncated message with an open code fence cannot swallow
+     the messages after it; text that fails to parse is shown as plain text. */
+  function markdownBody(className, text) {
+    var body = el("div", { class: className });
+    var fragment = document.createDocumentFragment();
+    try {
+      appendBlocks(fragment, Markdown.parse(text), { content: text, marks: [] });
+    } catch (error) {
+      body.textContent = text;
+      return body;
+    }
+    body.append(fragment);
+    return body;
+  }
+
   function renderSession(payload) {
     $("session-note").textContent = payload.error || "";
     var conversationEl = $("session-conversation");
@@ -917,10 +932,11 @@
     conversationEl.replaceChildren.apply(conversationEl, payload.conversation.map(function (message) {
       return el("div", { class: "session-message " + message.role },
         el("div", { class: "meta" }, el("strong", { text: message.role === "user" ? "You" : "Claude" }), el("time", { text: formatClock(message.time) })),
-        el("p", { class: "body", text: message.text }));
+        markdownBody("body markdown", message.text));
     }));
     activityEl.replaceChildren.apply(activityEl, payload.activity.map(function (step) {
-      return el("div", { class: "session-step " + step.kind }, el("time", { text: formatClock(step.time) }), el("span", { text: step.text }));
+      var text = step.kind === "reasoning" ? markdownBody("text markdown", step.text) : el("span", { class: "text", text: step.text });
+      return el("div", { class: "session-step " + step.kind }, el("time", { text: formatClock(step.time) }), text);
     }));
     if (stickToEnd) {
       conversationEl.parentNode.scrollTop = conversationEl.parentNode.scrollHeight;
