@@ -15,8 +15,11 @@ directory before linking.
 
 For pi: symlinks the harness-neutral skills into ~/.pi/agent/skills and the
 extensions from pi-extensions/ into ~/.pi/agent/extensions. The skills
-left out need subagents, which pi doesn't have (see PI_SKIP_SKILLS)."""
+left out need subagents, which pi doesn't have (see PI_SKIP_SKILLS).
 
+Option: --with-sidecar also symlinks the sidecar script into ~/bin."""
+
+import argparse
 import os
 import shutil
 import subprocess
@@ -42,6 +45,7 @@ CLAUDES_FROM_SRC = REPO_ROOT / "bin" / "claudes-from"
 HARNESS_FROM_SRC = REPO_ROOT / "bin" / "harness-from"
 PI_WRITE_SRC = REPO_ROOT / "bin" / "pi-write"
 PIC_SRC = REPO_ROOT / "bin" / "pic"
+SIDECAR_SRC = REPO_ROOT / "bin" / "sidecar"
 BIN_DEST = Path.home() / "bin"
 CODEFLOW_CLONE_URL = "https://github.com/TextLayer-Sandbox/codeflow.git"
 CODEFLOW_CHECKOUT = Path.home() / ".local" / "share" / "tl-tools" / "codeflow"
@@ -156,6 +160,13 @@ def install_codeflow() -> None:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Install tl-tools into ~/.claude, ~/.pi and ~/bin.")
+    parser.add_argument(
+        "--with-sidecar", action="store_true",
+        help="also symlink the sidecar script into ~/bin",
+    )
+    args = parser.parse_args()
+
     for directory in (
         SKILLS_DEST, AGENTS_DEST, HOOKS_DEST, PI_SKILLS_DEST,
         PI_EXTENSIONS_DEST, BIN_DEST,
@@ -207,6 +218,9 @@ def main():
 
     if PIC_SRC.is_file():
         link_entries(PIC_SRC.parent, BIN_DEST, [PIC_SRC])
+
+    if args.with_sidecar and SIDECAR_SRC.is_file():
+        link_entries(SIDECAR_SRC.parent, BIN_DEST, [SIDECAR_SRC])
 
     link_entries(
         SKILLS_SRC, PI_SKILLS_DEST,
