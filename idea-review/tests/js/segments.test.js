@@ -153,3 +153,10 @@ test("splitThreads lists unresolved threads whose quote is missing apart from th
   assert.deepStrictEqual(split.gone.map((t) => t.id), [3]);
   assert.deepStrictEqual(split.resolved.map((t) => t.id), [5]);
 });
+
+test("clampSize keeps a size inside the range and lets the minimum win when the range is inverted", () => {
+  assert.strictEqual(Segments.clampSize(300.4, 40, 600), 300);
+  assert.strictEqual(Segments.clampSize(10, 40, 600), 40);
+  assert.strictEqual(Segments.clampSize(900, 40, 600), 600);
+  assert.strictEqual(Segments.clampSize(100, 40, 20), 40);
+});

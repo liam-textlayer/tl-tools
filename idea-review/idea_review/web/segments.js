@@ -131,7 +131,12 @@
     return { start: Math.min(first, last), end: Math.max(first, last) };
   }
 
-  var api = { parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** Limit a size to the range min..max; when the range is inverted the minimum wins. */
+  function clampSize(size, min, max) {
+    return Math.round(Math.max(min, Math.min(max, size)));
+  }
+
+  var api = { clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

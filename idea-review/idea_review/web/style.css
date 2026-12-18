@@ -145,7 +145,12 @@ textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow:
 #toc-list li.level-4 a { padding-left: 44px; }
 #toc-list li.level-5 a { padding-left: 56px; }
 #toc-list li.level-6 a { padding-left: 68px; }
-#session-panel { background: var(--bar); border-top: 1px solid var(--border); display: flex; flex-direction: column; max-height: 38vh; }
+#session-panel { background: var(--bar); border-top: 1px solid var(--border); display: flex; flex-direction: column; height: var(--session-height, 38vh); flex: none; }
+#session-panel.collapsed { height: auto; }
+#session-resizer { flex: none; height: 6px; margin-top: -3px; cursor: row-resize; touch-action: none; background: transparent; transition: background 0.1s; position: relative; z-index: 1; }
+#session-resizer:hover, #session-resizer:focus-visible, #session-resizer.dragging { background: var(--selection); outline: none; }
+#session-panel.collapsed #session-resizer { display: none; }
+body.resizing-session { cursor: row-resize; user-select: none; }
 #session-panel[hidden] { display: none; }
 #session-panel .panel-head { display: flex; align-items: center; gap: 12px; padding: 6px 16px; }
 #session-panel .panel-head button { margin-left: auto; padding: 3px 10px; }

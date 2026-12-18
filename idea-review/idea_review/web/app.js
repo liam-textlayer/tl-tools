@@ -962,12 +962,114 @@
       });
   }
 
-  $("session-toggle").addEventListener("click", function () {
+  var SESSION_HEIGHT_KEY = "idea-review.sessionHeight";
+  var SESSION_HEIGHT_MAX_FRACTION = 0.85;
+  var SESSION_HEIGHT_STEP = 24;
+  var sessionResizerEl = $("session-resizer");
+  var sessionToggleEl = $("session-toggle");
+  var sessionHeight = null;
+  var sessionResizeFrame = 0;
+
+  function minSessionHeight() {
+    return sessionPanelEl.querySelector(".panel-head").offsetHeight + sessionResizerEl.offsetHeight;
+  }
+
+  function maxSessionHeight() {
+    return Math.round(window.innerHeight * SESSION_HEIGHT_MAX_FRACTION);
+  }
+
+  function setSessionHeight(height) {
+    sessionHeight = Segments.clampSize(height, minSessionHeight(), maxSessionHeight());
+    sessionPanelEl.style.setProperty("--session-height", sessionHeight + "px");
+    sessionResizerEl.setAttribute("aria-valuemin", String(minSessionHeight()));
+    sessionResizerEl.setAttribute("aria-valuemax", String(maxSessionHeight()));
+    sessionResizerEl.setAttribute("aria-valuenow", String(sessionHeight));
+  }
+
+  function loadSessionHeight() {
+    try {
+      var saved = Number(window.localStorage.getItem(SESSION_HEIGHT_KEY));
+      return saved > 0 && isFinite(saved) ? saved : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveSessionHeight() {
+    try {
+      window.localStorage.setItem(SESSION_HEIGHT_KEY, String(sessionHeight));
+    } catch (error) {
+      /* storage unavailable: the height lasts for this page only */
+    }
+  }
+
+  sessionResizerEl.addEventListener("pointerdown", function (event) {
+    if (event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    var startY = event.clientY;
+    var startHeight = sessionPanelEl.offsetHeight;
+    var pendingHeight = startHeight;
+    sessionResizerEl.setPointerCapture(event.pointerId);
+    sessionResizerEl.classList.add("dragging");
+    document.body.classList.add("resizing-session");
+
+    function onMove(moveEvent) {
+      pendingHeight = startHeight + (startY - moveEvent.clientY);
+      if (!sessionResizeFrame) {
+        sessionResizeFrame = requestAnimationFrame(function () {
+          sessionResizeFrame = 0;
+          setSessionHeight(pendingHeight);
+        });
+      }
+    }
+
+    function onEnd() {
+      sessionResizerEl.removeEventListener("pointermove", onMove);
+      sessionResizerEl.removeEventListener("pointerup", onEnd);
+      sessionResizerEl.removeEventListener("pointercancel", onEnd);
+      cancelAnimationFrame(sessionResizeFrame);
+      sessionResizeFrame = 0;
+      setSessionHeight(pendingHeight);
+      saveSessionHeight();
+      sessionResizerEl.classList.remove("dragging");
+      document.body.classList.remove("resizing-session");
+    }
+
+    sessionResizerEl.addEventListener("pointermove", onMove);
+    sessionResizerEl.addEventListener("pointerup", onEnd);
+    sessionResizerEl.addEventListener("pointercancel", onEnd);
+  });
+
+  sessionResizerEl.addEventListener("keydown", function (event) {
+    var direction = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+    if (!direction) {
+      return;
+    }
+    event.preventDefault();
+    setSessionHeight(sessionPanelEl.offsetHeight + direction * SESSION_HEIGHT_STEP);
+    saveSessionHeight();
+  });
+
+  window.addEventListener("resize", function () {
+    if (sessionHeight !== null) {
+      setSessionHeight(sessionHeight);
+    }
+  });
+
+  sessionToggleEl.addEventListener("click", function () {
     sessionOpen = !sessionOpen;
     sessionBodyEl.hidden = !sessionOpen;
+    sessionPanelEl.classList.toggle("collapsed", !sessionOpen);
     this.textContent = sessionOpen ? "Hide" : "Show";
     this.setAttribute("aria-expanded", String(sessionOpen));
   });
+
+  var savedSessionHeight = loadSessionHeight();
+  if (savedSessionHeight !== null) {
+    setSessionHeight(savedSessionHeight);
+  }
 
   pollSession();
 
