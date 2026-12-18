@@ -62,6 +62,11 @@ stderr as `{"ok": false, "error": {...}}`. Exit codes: 0 ok, 1 failure, 2 usage,
     idea-review new FILE L1 L2 MESSAGE        # inclusive 1-based lines
     idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none]
 
+    idea-review task add --file FILE TEXT
+    idea-review task set --file FILE ID open|done|needs_input
+    idea-review task edit --file FILE ID TEXT
+    idea-review task list --file FILE
+
 A general thread (started from the message box) has `"general": true`, `"quote"` (`"quote_preview"` in `list`)
 `null` and a `position` of `{"state": "general", "start_line": null, "end_line": null}`; every other thread has
 `"general": false`. Answer it with `reply` like any other thread.
@@ -78,6 +83,17 @@ waits with no time limit.
 Each thread stores its quoted text plus surrounding context. After edits the quote is followed to
 its new lines; if it is gone or cannot be told apart from a repeat, the thread is `outdated`
 (`missing` or `ambiguous`) and keeps its original line numbers.
+
+## Tasks
+
+Each file's review keeps a task list, stored in its database and shown in a **Tasks** panel on the left,
+below the table of contents ("No tasks yet" when empty). The agent keeps it with `idea-review task`:
+`add` appends an open task and returns its `task_id` and `task`, `set` changes a task's state
+(`open`, `done` or `needs_input`), `edit` rewords it, and `list` prints every task in order; each
+`task` has `id`, `text`, `state`, `position`, `created_at` and `updated_at`. The agent cannot remove
+tasks. In the browser a task shows a read-only checkbox (checked when done), its text as inline
+Markdown, and a "needs you" badge when it is `needs_input`; **×** clears one task and **Clear done**
+clears every done task. Databases from before tasks existed gain the task table automatically.
 
 ## Line anchors
 
@@ -115,8 +131,8 @@ extensions, checked in as `idea_review/web/vendor/markdown-lib.js`. After changi
 
 `/status-page` (a skill) turns a Claude Code session into a conversation through one Markdown page,
 `<cwd>/.status-page/STATUS.md`, that Claude keeps rewriting with the sections `Working on`, `Right now`,
-`Needs your input` and `Recently settled`. The page is served by this tool; comment on it as above
-and the terminal keeps working as usual.
+and `Needs your input`. The page is served by this tool; comment on it as above and the terminal keeps
+working as usual. The agent also keeps the page's task list with `idea-review task` (see Tasks).
 
 The skill passes `--transcript` the session log recorded in the session's marker, so the page
 shows the conversation and recent activity beside it.

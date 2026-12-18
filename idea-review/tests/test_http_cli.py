@@ -260,6 +260,21 @@ class HttpTests(ReviewTestCase):
         self.assertEqual(self.post("/_idea-review/api/name", {})[0], 400)
         self.assertEqual(self.read_file_text(), b"# Title\n\nFirst paragraph here.\n\nSecond paragraph here.\n")
 
+    def test_human_clears_tasks_through_the_api(self):
+        for text in ("one", "two", "three"):
+            self.service.agent_add_task(text)
+        self.service.agent_set_task_state(1, "done")
+        self.service.agent_set_task_state(2, "done")
+        self.assertEqual(self.post("/_idea-review/api/tasks/2/clear", {})[0], 200)
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertEqual([t["text"] for t in json.loads(data)["tasks"]], ["one", "three"])
+        status, result = self.post("/_idea-review/api/tasks/clear-done", {})
+        self.assertEqual((status, result["cleared"]), (200, 1))
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertEqual([t["text"] for t in json.loads(data)["tasks"]], ["three"])
+        self.assertEqual(self.post("/_idea-review/api/tasks/99/clear", {})[0], 404)
+        self.assertEqual(self.post("/_idea-review/api/tasks/3/clear", {"x": 1})[0], 400)
+
     def test_full_review_round_trip_and_stop(self):
         status, payload = self.post("/_idea-review/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
         self.assertEqual(status, 200)
@@ -335,6 +350,28 @@ class CliTests(ReviewTestCase):
         self.assertEqual((code, result["status"], result["file"]), (3, "timeout", "doc.md"))
         code, result = self.cli("list", "--status", "bogus")
         self.assertEqual(code, 2)
+
+    def test_task_commands_round_trip(self):
+        def task(*arguments):
+            return self.cli("task", *arguments, "--file", self.file_name)
+
+        code, added = task("add", "write the **code**")
+        self.assertEqual((code, added["task_id"], added["task"]["state"]), (0, 1, "open"))
+        task("add", "second")
+        code, result = task("set", "1", "needs_input")
+        self.assertEqual((code, result["task"]["state"]), (0, "needs_input"))
+        code, result = task("edit", "2", "second, reworded")
+        self.assertEqual((code, result["task"]["text"]), (0, "second, reworded"))
+        code, listed = task("list")
+        self.assertEqual(code, 0)
+        self.assertEqual([(t["id"], t["text"], t["state"]) for t in listed["tasks"]],
+                         [(1, "write the **code**", "needs_input"), (2, "second, reworded", "open")])
+        code, error = task("set", "1", "finished")
+        self.assertEqual(code, 2)
+        code, error = task("set", "9", "done")
+        self.assertEqual((code, error["error"]["code"]), (1, "not_found"))
+        code, error = task("add", "   ")
+        self.assertEqual((code, error["error"]["code"]), (1, "bad_task"))
 
     def test_file_option_needs_an_existing_review(self):
         self.write_file_named("fresh.md", "# Fresh\n")

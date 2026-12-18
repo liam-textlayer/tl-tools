@@ -155,6 +155,20 @@ class ReviewService:
         thread_id = self.store.create_thread(anchor, first_line, last_line, "agent", message)
         return {"thread_id": thread_id, "start_line": first_line, "end_line": last_line}
 
+    def agent_add_task(self, text):
+        task = self.store.add_task(text)
+        return {"task_id": task["id"], "task": task}
+
+    def agent_set_task_state(self, task_id, state):
+        return {"task": self.store.set_task_state(task_id, state)}
+
+    def agent_edit_task(self, task_id, text):
+        return {"task": self.store.edit_task(task_id, text)}
+
+    def list_tasks(self):
+        session = self.store.session()
+        return {"session": session["state"], "file": session["file"], "tasks": self.store.tasks()}
+
     def _require_active(self):
         session = self.store.session()
         if session["state"] != "active":
@@ -224,6 +238,7 @@ class ReviewService:
             "versions": self.store.version_summaries(),
             "base": {"version_id": version["id"], "kind": version["kind"], "created_at": version["created_at"]},
             "threads": [self._thread_view(content, t, for_browser=True) for t in threads],
+            "tasks": self.store.tasks(),
             "draft_count": sum(1 for t in threads for m in t["messages"] if m["state"] == "draft"),
             "latest_event_id": self.store.latest_event_id(),
         }
@@ -294,6 +309,13 @@ class ReviewService:
         """Set the session's manual name, or clear it with a blank name."""
         self.store.set_name(name)
         return {"name": self.store.session()["name"]}
+
+    def clear_task(self, task_id):
+        self.store.clear_task(task_id)
+        return {}
+
+    def clear_done_tasks(self):
+        return {"cleared": self.store.clear_done_tasks()}
 
     def stop(self):
         return {"event": self.store.stop_session()}

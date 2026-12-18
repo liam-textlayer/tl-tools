@@ -74,6 +74,7 @@ FRAMED_FILE_CONTENT_SECURITY_POLICY = (
 )
 
 THREAD_ACTION_PATTERN = re.compile(r"^/api/threads/(\d+)/(messages|resolve|reopen)$")
+TASK_CLEAR_PATTERN = re.compile(r"^/api/tasks/(\d+)/clear$")
 DRAFT_DELETE_PATTERN = re.compile(r"^/api/messages/(\d+)/delete$")
 
 
@@ -299,6 +300,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path == "/api/stop":
             _require_fields(body, {})
             return service.stop()
+        if path == "/api/tasks/clear-done":
+            _require_fields(body, {})
+            return service.clear_done_tasks()
+        task_match = TASK_CLEAR_PATTERN.match(path)
+        if task_match:
+            _require_fields(body, {})
+            return service.clear_task(int(task_match.group(1)))
         thread_match = THREAD_ACTION_PATTERN.match(path)
         if thread_match:
             thread_id, action = int(thread_match.group(1)), thread_match.group(2)
