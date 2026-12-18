@@ -1,0 +1,172 @@
+"""Tests for the status-page hooks: the Stop hook run as a script against a temporary HOME and a real
+idea-review store in a temporary status directory, and the marker and prompt hooks that feed it."""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HOOKS = os.path.join(REPO, "hooks")
+IDEA_REVIEW_DIR = os.path.join(REPO, "idea-review")
+LAUNCHER = os.path.join(IDEA_REVIEW_DIR, "idea-review")
+SESSION = "session-1"
+PROMPT_TIME = 1_000_000_000
+
+sys.path.insert(0, IDEA_REVIEW_DIR)
+from idea_review.files import read_review_file  # noqa: E402
+from idea_review.service import ReviewService  # noqa: E402
+from idea_review.store import ReviewStore  # noqa: E402
+
+
+class StatusPageHookTestCase(unittest.TestCase):
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp(prefix="status-hooks-"))
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.cwd = os.path.join(self.home, "project")
+        self.status_dir = os.path.join(self.cwd, ".status-page")
+        os.makedirs(self.status_dir)
+        self.status_file = os.path.join(self.status_dir, "STATUS.md")
+        with open(self.status_file, "w", encoding="utf-8") as handle:
+            handle.write("## Working on\n\nhello\n")
+        self.marker_dir = os.path.join(self.home, ".claude", "hooks", ".status-page-sessions")
+        self.marker = os.path.join(self.marker_dir, SESSION)
+
+    def write_marker(self, last_prompt=PROMPT_TIME):
+        os.makedirs(self.marker_dir, exist_ok=True)
+        with open(self.marker, "w", encoding="utf-8") as handle:
+            json.dump({
+                "session_id": SESSION, "transcript_path": "/x", "cwd": self.cwd,
+                "status_file": self.status_file, "last_prompt_epoch": last_prompt,
+            }, handle)
+
+    def open_review_session(self):
+        content, sha = read_review_file(self.status_dir, "STATUS.md")
+        ReviewStore(self.status_dir, "STATUS.md").open_session(content, sha, False)
+        return ReviewService(self.status_dir, "STATUS.md")
+
+    def set_status_mtime(self, epoch):
+        os.utime(self.status_file, (epoch, epoch))
+
+    def run_hook(self, script, payload, **extra_env):
+        env = {**os.environ, "HOME": self.home, **extra_env}
+        return subprocess.run(
+            [os.path.join(HOOKS, script)], input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    def run_stop(self, stop_hook_active=False, **extra_env):
+        extra_env.setdefault("IDEA_REVIEW_BIN", LAUNCHER)
+        return self.run_hook(
+            "require-status-page-update.sh",
+            {"session_id": SESSION, "hook_event_name": "Stop", "stop_hook_active": stop_hook_active},
+            **extra_env,
+        )
+
+    def assertAllows(self, completed):
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "")
+
+    def assertBlocks(self, completed, reason_part):
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        output = json.loads(completed.stdout)
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(reason_part, output["reason"])
+
+
+class StopHookTests(StatusPageHookTestCase):
+    def test_no_marker_allows_silently(self):
+        self.open_review_session()
+        completed = self.run_stop()
+        self.assertAllows(completed)
+        self.assertEqual(completed.stderr, "")
+
+    def test_untouched_status_file_blocks_with_rewrite_reason(self):
+        self.open_review_session()
+        self.write_marker()
+        self.set_status_mtime(PROMPT_TIME - 10)
+        self.assertBlocks(self.run_stop(), "Rewrite the status page")
+
+    def test_touched_status_file_allows(self):
+        self.open_review_session()
+        self.write_marker()
+        self.set_status_mtime(PROMPT_TIME + 10)
+        self.assertAllows(self.run_stop())
+
+    def test_stop_hook_active_allows(self):
+        self.open_review_session()
+        self.write_marker()
+        self.set_status_mtime(PROMPT_TIME - 10)
+        self.assertAllows(self.run_stop(stop_hook_active=True))
+
+    def test_send_event_after_last_prompt_restarts_the_turn(self):
+        service = self.open_review_session()
+        self.write_marker(last_prompt=PROMPT_TIME)
+        service.human_new_thread(3, 8, "hello", "change this")
+        service.send()
+        answered = service.list_threads("pending")["threads"][0]["id"]
+        service.agent_reply(answered, "done")
+        self.set_status_mtime(PROMPT_TIME + 10)
+        self.assertBlocks(self.run_stop(), "Rewrite the status page")
+
+    def test_pending_thread_blocks_with_comments_reason(self):
+        service = self.open_review_session()
+        self.write_marker()
+        service.human_new_thread(3, 8, "hello", "change this")
+        service.send()
+        self.set_status_mtime(4_000_000_000)
+        self.assertBlocks(self.run_stop(), "pending comment")
+
+    def test_idea_review_failing_allows(self):
+        self.open_review_session()
+        self.write_marker()
+        self.set_status_mtime(PROMPT_TIME - 10)
+        failing = os.path.join(self.home, "failing-idea-review")
+        with open(failing, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho boom >&2\nexit 1\n")
+        os.chmod(failing, os.stat(failing).st_mode | stat.S_IXUSR)
+        self.assertAllows(self.run_stop(IDEA_REVIEW_BIN=failing))
+
+    def test_review_session_missing_allows(self):
+        self.write_marker()
+        self.set_status_mtime(PROMPT_TIME - 10)
+        self.assertAllows(self.run_stop())
+
+
+class MarkerHookTests(StatusPageHookTestCase):
+    def test_status_page_skill_writes_marker(self):
+        completed = self.run_hook("mark-status-page-active.sh", {
+            "session_id": SESSION, "transcript_path": "/t.jsonl", "cwd": self.cwd,
+            "tool_name": "Skill", "tool_input": {"skill": "status-page"},
+        })
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        with open(self.marker, encoding="utf-8") as handle:
+            marker = json.load(handle)
+        self.assertEqual(marker["session_id"], SESSION)
+        self.assertEqual(marker["transcript_path"], "/t.jsonl")
+        self.assertEqual(marker["cwd"], self.cwd)
+        self.assertEqual(marker["status_file"], self.status_file)
+        self.assertGreater(marker["last_prompt_epoch"], 0)
+
+    def test_other_skill_writes_no_marker(self):
+        self.run_hook("mark-status-page-active.sh", {
+            "session_id": SESSION, "cwd": self.cwd, "tool_input": {"skill": "review-file"},
+        })
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_prompt_hook_updates_only_marked_sessions(self):
+        self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "prompt": "hi"})
+        self.assertFalse(os.path.exists(self.marker))
+        self.write_marker()
+        self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "prompt": "hi"})
+        with open(self.marker, encoding="utf-8") as handle:
+            marker = json.load(handle)
+        self.assertGreater(marker["last_prompt_epoch"], PROMPT_TIME)
+        self.assertEqual(marker["status_file"], self.status_file)
+
+
+if __name__ == "__main__":
+    unittest.main()

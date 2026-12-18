@@ -103,6 +103,41 @@ extensions, checked in as `idea_review/web/vendor/markdown-lib.js`. After changi
 
     npm install && npm run build
 
+## Status page
+
+`/status-page` (a skill) turns a Claude Code session into a conversation through one Markdown page,
+`<cwd>/.status-page/STATUS.md`, that Claude keeps rewriting with the sections `Working on`, `Right now`,
+`Needs your input` and `Recently settled`. The page is served by this tool; comment on it as above
+and the terminal keeps working as usual.
+
+Three hooks keep the page current. Add them by hand to `~/.claude/settings.json` (after `./install`
+has linked them into `~/.claude/hooks`); they do nothing in a session that has not run `/status-page`.
+The Stop hook blocks the end of a turn until the page has been rewritten and every pending comment is
+answered, and allows stopping when idea-review cannot be reached.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Skill",
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/mark-status-page-active.sh" }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/record-status-page-prompt.sh" }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/require-status-page-update.sh" }]
+      }
+    ]
+  }
+}
+```
+
 ## Tests
 
     python3 -m unittest discover -s tests -t .
