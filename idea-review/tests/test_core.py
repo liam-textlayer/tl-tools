@@ -140,6 +140,34 @@ class ThreadFlowTests(ReviewTestCase):
         self.assertEqual(len(self.service.list_threads("open")["threads"]), 1)
 
 
+class SchemaMigrationTests(ReviewTestCase):
+    def downgrade_to_schema_without_name(self):
+        path = ReviewStore(self.root, self.file_name).path
+        connection = sqlite3.connect(path)
+        connection.execute("ALTER TABLE session DROP COLUMN name")
+        connection.commit()
+        connection.close()
+        return path
+
+    def test_database_without_name_column_opens_and_gains_it(self):
+        self.service.agent_new_thread(1, 1, "kept")
+        path = self.downgrade_to_schema_without_name()
+        self.assertIsNone(ReviewStore(self.root, self.file_name).session()["name"])
+        self.open_session()
+        connection = sqlite3.connect(path)
+        columns = [row[1] for row in connection.execute("PRAGMA table_info(session)")]
+        connection.close()
+        self.assertIn("name", columns)
+        self.service.set_name("Renamed")
+        self.assertEqual(self.service.store.session()["name"], "Renamed")
+        self.assertEqual(len(self.service.store.snapshot(include_drafts=False)[1]), 1)
+
+    def test_setting_the_name_upgrades_an_old_database_without_reopening(self):
+        self.downgrade_to_schema_without_name()
+        self.service.set_name("Renamed")
+        self.assertEqual(self.service.store.session()["name"], "Renamed")
+
+
 class EventTests(ReviewTestCase):
     def test_wait_replay_timeout_commit_stop(self):
         start = time.monotonic()

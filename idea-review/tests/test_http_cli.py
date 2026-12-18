@@ -244,6 +244,22 @@ class HttpTests(ReviewTestCase):
         big = {"Origin": origin["Origin"], "Content-Type": "application/json", "Content-Length": "999999999"}
         self.assertEqual(self.request("POST", "/_idea-review/api/send", b"", big)[0], 413)
 
+    def test_manual_name_round_trip_through_page_data_and_cli(self):
+        self.assertIsNone(self.cli("list")[1]["name"])
+        status, result = self.post("/_idea-review/api/name", {"name": "  My review  "})
+        self.assertEqual((status, result["name"]), (200, "My review"))
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertEqual(json.loads(data)["session"]["name"], "My review")
+        self.assertEqual(self.cli("list")[1]["name"], "My review")
+        self.assertEqual(self.cli_all_files("list")[1]["names"], {self.file_name: "My review"})
+        status, result = self.post("/_idea-review/api/name", {"name": ""})
+        self.assertEqual((status, result["name"]), (200, None))
+        _, _, data = self.request("GET", "/_idea-review/api/state?doc=" + self.file_name)
+        self.assertIsNone(json.loads(data)["session"]["name"])
+        self.assertEqual(self.post("/_idea-review/api/name", {"name": "x" * 201})[0], 400)
+        self.assertEqual(self.post("/_idea-review/api/name", {})[0], 400)
+        self.assertEqual(self.read_file_text(), b"# Title\n\nFirst paragraph here.\n\nSecond paragraph here.\n")
+
     def test_full_review_round_trip_and_stop(self):
         status, payload = self.post("/_idea-review/api/threads", {"start": 0, "end": 7, "quote": "# Title", "body": "Rename?"})
         self.assertEqual(status, 200)

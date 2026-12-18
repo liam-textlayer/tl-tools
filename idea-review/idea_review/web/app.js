@@ -755,8 +755,11 @@
     $("show-changes").setAttribute("aria-pressed", String(state.showChanges));
     $("removed-option").hidden = !state.showChanges;
     var title = data.file.ok ? Segments.leadingTitle(data.file.content) : null;
-    $("file-name").textContent = title || data.session.file;
-    document.title = title || "Idea review";
+    var name = Segments.displayName(data.session.name, title, data.session.file);
+    if (!state.renamingSession) {
+      $("file-name").textContent = name;
+    }
+    document.title = Segments.displayName(data.session.name, title, "Idea review");
     var badge = $("session-state");
     badge.textContent = active ? "Active" : "Stopped";
     badge.className = "badge " + (active ? "ok" : "stopped");
@@ -775,6 +778,47 @@
       showBanner("This review is stopped. Restart the server with --resume to accept changes again.", false);
     }
   }
+
+  function startRename() {
+    if (state.renamingSession || !state.data) {
+      return;
+    }
+    state.renamingSession = true;
+    var nameEl = $("file-name");
+    var input = el("input", { type: "text", class: "rename-input", maxlength: "200" });
+    input.value = state.data.session.name || nameEl.textContent;
+    var finished = false;
+    function finish(save) {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      state.renamingSession = false;
+      input.remove();
+      nameEl.hidden = false;
+      if (save) {
+        act("/api/name", { name: input.value });
+      } else {
+        renderBar(state.data);
+      }
+    }
+    input.addEventListener("keydown", function (event) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        finish(true);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", function () { finish(true); });
+    nameEl.hidden = true;
+    nameEl.after(input);
+    input.focus();
+    input.select();
+  }
+
+  $("file-name").addEventListener("click", startRename);
 
   function renderAll() {
     var data = state.data;
@@ -946,8 +990,30 @@
     return body;
   }
 
+  function formatTokens(count) {
+    if (count >= 1e6) {
+      return (count / 1e6).toFixed(1) + "M";
+    }
+    return count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
+  }
+
+  function renderSessionCost(cost) {
+    var costEl = $("session-cost");
+    if (!cost || !cost.tokens) {
+      costEl.textContent = "";
+      costEl.title = "";
+      return;
+    }
+    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + " · " + formatTokens(cost.tokens) + " tokens" + (cost.partial ? " · partial" : "");
+    costEl.title = Object.keys(cost.models).map(function (model) {
+      var item = cost.models[model];
+      return model + ": " + (item.usd === null ? "no price" : "$" + item.usd.toFixed(2)) + ", " + formatTokens(item.tokens) + " tokens (input " + formatTokens(item.input) + ", output " + formatTokens(item.output) + ", cache write " + formatTokens(item.cache_write_5m + item.cache_write_1h) + ", cache read " + formatTokens(item.cache_read) + ")";
+    }).join("\n");
+  }
+
   function renderSession(payload) {
     $("session-note").textContent = payload.error || "";
+    renderSessionCost(payload.cost);
     var conversationEl = $("session-conversation");
     var activityEl = $("session-activity");
     var stickToEnd = conversationEl.parentNode.scrollHeight - conversationEl.parentNode.scrollTop - conversationEl.parentNode.clientHeight < 40;
@@ -990,30 +1056,8 @@
       .then(function () { setTimeout(pollSession, SESSION_POLL_MILLISECONDS); });
   }
 
-  function formatTokens(count) {
-    if (count >= 1e6) {
-      return (count / 1e6).toFixed(1) + "M";
-    }
-    return count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
-  }
-
-  function renderSessionCost(cost) {
-    var costEl = $("session-cost");
-    if (!cost || !cost.tokens) {
-      costEl.textContent = "";
-      costEl.title = "";
-      return;
-    }
-    costEl.textContent = "$" + cost.usd.toFixed(2) + (cost.partial ? "+" : "") + " · " + formatTokens(cost.tokens) + " tokens" + (cost.partial ? " · partial" : "");
-    costEl.title = Object.keys(cost.models).map(function (model) {
-      var item = cost.models[model];
-      return model + ": " + (item.usd === null ? "no price" : "$" + item.usd.toFixed(2)) + ", " + formatTokens(item.tokens) + " tokens (input " + formatTokens(item.input) + ", output " + formatTokens(item.output) + ", cache write " + formatTokens(item.cache_write_5m + item.cache_write_1h) + ", cache read " + formatTokens(item.cache_read) + ")";
-    }).join("\n");
-  }
-
   var SESSION_HEIGHT_KEY = "idea-review.sessionHeight";
   var SESSION_HEIGHT_MAX_FRACTION = 0.85;
-    renderSessionCost(payload.cost);
   var SESSION_HEIGHT_STEP = 24;
   var sessionResizerEl = $("session-resizer");
   var sessionToggleEl = $("session-toggle");

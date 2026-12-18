@@ -293,6 +293,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path == "/api/commit":
             fields = _require_fields(body, {"sha": str})
             return service.commit(fields["sha"])
+        if path == "/api/name":
+            fields = _require_fields(body, {"name": str})
+            return service.set_name(fields["name"])
         if path == "/api/stop":
             _require_fields(body, {})
             return service.stop()
@@ -318,10 +321,10 @@ class ReviewServer(ThreadingHTTPServer):
         super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
         self.service = service
         self._session_log = SessionLogReader(transcript_path) if transcript_path else None
+        self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
         self._document_services = {service.file: service}
         self._document_services_lock = threading.Lock()
 
-        self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
     def service_for(self, file):
         """The review service of file, a path relative to the root."""
         with self._document_services_lock:

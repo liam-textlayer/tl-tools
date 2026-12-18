@@ -21,6 +21,7 @@ BUSY_TIMEOUT_SECONDS = 10
 LEGACY_LOCK_TIMEOUT_SECONDS = 1
 LEGACY_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 MAX_MESSAGE_CHARS = 20000
+MAX_NAME_CHARS = 200
 # A thread about the document as a whole stores an empty quote and line 0; a real quote is never empty.
 GENERAL_QUOTE = ""
 GENERAL_LINE = 0
@@ -31,7 +32,8 @@ CREATE TABLE IF NOT EXISTS session (
     file TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('active', 'stopped')),
     revision INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    name TEXT
 );
 CREATE TABLE IF NOT EXISTS versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +83,16 @@ def validate_message(body):
     if len(body) > MAX_MESSAGE_CHARS:
         raise ReviewError("bad_message", "Message is longer than %d characters" % MAX_MESSAGE_CHARS)
     return body
+
+
+def normalize_name(name):
+    """Return the manual session name trimmed, None when blank, or raise if it is too long."""
+    if not isinstance(name, str):
+        raise ReviewError("bad_name", "Name must be text")
+    name = name.strip()
+    if len(name) > MAX_NAME_CHARS:
+        raise ReviewError("bad_name", "Name is longer than %d characters" % MAX_NAME_CHARS)
+    return name or None
 
 
 def database_path(root, file):
@@ -226,6 +238,17 @@ class ReviewStore:
                 raise
 
     @staticmethod
+    def _add_missing_columns(connection):
+        """Upgrade a database created before the session had a manual name."""
+        columns = [row["name"] for row in connection.execute("PRAGMA table_info(session)")]
+        if "name" not in columns:
+            connection.execute("ALTER TABLE session ADD COLUMN name TEXT")
+
+    @staticmethod
+    def _manual_name(row):
+        return row["name"] if "name" in row.keys() else None
+
+    @staticmethod
     def _session_row(connection):
         row = connection.execute("SELECT * FROM session WHERE id = 1").fetchone()
         if row is None:
@@ -243,6 +266,7 @@ class ReviewStore:
             connection.executescript(SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             try:
+                self._add_missing_columns(connection)
                 row = connection.execute("SELECT * FROM session WHERE id = 1").fetchone()
                 created = row is None
                 if created:
@@ -265,7 +289,20 @@ class ReviewStore:
     def session(self):
         with self._read() as connection:
             row = self._session_row(connection)
-            return {"file": row["file"], "state": row["state"], "revision": row["revision"], "created_at": row["created_at"]}
+            return {
+                "file": row["file"],
+                "state": row["state"],
+                "revision": row["revision"],
+                "created_at": row["created_at"],
+                "name": self._manual_name(row),
+            }
+
+    def set_name(self, name):
+        """Store the manual session name; a blank name clears it."""
+        name = normalize_name(name)
+        with self._write(require_active=False) as connection:
+            self._add_missing_columns(connection)
+            connection.execute("UPDATE session SET name = ?", (name,))
 
     def latest_version(self):
         with self._read() as connection:
@@ -447,5 +484,10 @@ class ReviewStore:
             thread["general"] = row["quote"] == GENERAL_QUOTE
             thread["messages"] = messages
             threads.append(thread)
-        session_info = {"file": session["file"], "state": session["state"], "revision": session["revision"]}
+        session_info = {
+            "file": session["file"],
+            "state": session["state"],
+            "revision": session["revision"],
+            "name": self._manual_name(session),
+        }
         return session_info, threads

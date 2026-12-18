@@ -23,7 +23,7 @@ If `ROOT/STATUS.md` is missing, create it with a title line and exactly these se
 
     ## Recently settled
 
-Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. Fill the sections in from the session so far. `Needs your input` holds numbered questions for the user.
+Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. When the user has renamed the session in the browser, `idea-review list` reports it as `name`; use that name for the `# ` title line instead of your own, and keep it when you rewrite the page. Fill the sections in from the session so far. `Needs your input` holds numbered questions for the user.
 
 ## 2. Start the server
 

@@ -184,3 +184,10 @@ test("leadingTitle returns the first line's level-1 heading text or null", () =>
   assert.strictEqual(Segments.leadingTitle("text\n# Later"), null);
   assert.strictEqual(Segments.leadingTitle("#NoSpace"), null);
 });
+
+test("displayName prefers the manual name, then the heading, then the file name", () => {
+  assert.strictEqual(Segments.displayName("A", "B", "f.md"), "A");
+  assert.strictEqual(Segments.displayName(null, "B", "f.md"), "B");
+  assert.strictEqual(Segments.displayName(null, null, "f.md"), "f.md");
+  assert.strictEqual(Segments.displayName("", "B", "f.md"), "B");
+});

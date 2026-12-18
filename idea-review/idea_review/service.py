@@ -116,7 +116,7 @@ class ReviewService:
                     "last_message_preview": last["body"][:PREVIEW_CHARS],
                 }
             )
-        return {"session": session["state"], "file": session["file"], "threads": result}
+        return {"session": session["state"], "file": session["file"], "name": session["name"], "threads": result}
 
     def show_thread(self, thread_id):
         session, threads = self.store.snapshot(include_drafts=False)
@@ -126,6 +126,7 @@ class ReviewService:
                 return {
                     "session": session["state"],
                     "file": session["file"],
+                    "name": session["name"],
                     "thread": self._thread_view(content, thread, for_browser=False),
                 }
         raise ReviewError("not_found", "No such thread: %s" % thread_id, 404)
@@ -219,7 +220,7 @@ class ReviewService:
         state = {
             "unchanged": False,
             "token": token,
-            "session": {"file": session["file"], "state": session["state"]},
+            "session": {"file": session["file"], "state": session["state"], "name": session["name"]},
             "versions": self.store.version_summaries(),
             "base": {"version_id": version["id"], "kind": version["kind"], "created_at": version["created_at"]},
             "threads": [self._thread_view(content, t, for_browser=True) for t in threads],
@@ -289,6 +290,11 @@ class ReviewService:
         stats = {"added_words": diff["added_words"], "removed_words": diff["removed_words"]}
         return {"event": self.store.commit_version(content, sha, stats)}
 
+    def set_name(self, name):
+        """Set the session's manual name, or clear it with a blank name."""
+        self.store.set_name(name)
+        return {"name": self.store.session()["name"]}
+
     def stop(self):
         return {"event": self.store.stop_session()}
 
@@ -297,14 +303,16 @@ def list_threads_in_all_files(root, status):
     """List threads awaiting the agent across every reviewed file under root; each thread names its file."""
     threads = []
     sessions = {}
+    names = {}
     for file in reviewed_files(root):
         try:
             result = ReviewService(root, file).list_threads(status)
         except (ReviewError, sqlite3.OperationalError):
             continue
         sessions[file] = result["session"]
+        names[file] = result["name"]
         threads.extend(result["threads"])
-    return {"sessions": sessions, "threads": threads}
+    return {"sessions": sessions, "names": names, "threads": threads}
 
 
 def _parse_all_files_cursor(text):

@@ -176,7 +176,12 @@
     return null;
   }
 
-  var api = { leadingTitle: leadingTitle, enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** The name shown for a session: the manual name, else the leading heading, else the file name. */
+  function displayName(manualName, heading, fileName) {
+    return manualName || heading || fileName;
+  }
+
+  var api = { displayName: displayName, leadingTitle: leadingTitle, enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

@@ -33,7 +33,9 @@ button:focus-visible, textarea:focus-visible, #doc:focus-visible { outline: 2px 
 input[type="checkbox"] { accent-color: var(--accent); }
 #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 8px 16px; background: var(--bar); border-bottom: 1px solid var(--border); anchor-name: --bar; }
 #bar .title { display: flex; align-items: center; gap: 10px; min-width: 0; }
-#file-name { overflow-wrap: anywhere; font-weight: 600; letter-spacing: -0.01em; font-size: 14px; }
+#file-name { overflow-wrap: anywhere; font-weight: 600; letter-spacing: -0.01em; font-size: 14px; cursor: text; border-radius: 4px; }
+#file-name:hover { background: rgba(127, 127, 127, 0.18); outline: 4px solid rgba(127, 127, 127, 0.18); }
+.rename-input { font: inherit; font-weight: 600; font-size: 14px; min-width: 16em; max-width: 100%; }
 .summary { color: var(--muted); font-size: 13px; flex: 1 1 220px; }
 .options { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
 .actions { display: flex; gap: 8px; }
@@ -161,9 +163,9 @@ body.resizing-session { cursor: row-resize; user-select: none; }
 #session-panel .panel-head { display: flex; align-items: center; gap: 12px; padding: 6px 16px; }
 #session-panel .panel-head button { margin-left: auto; padding: 3px 10px; }
 .session-note { color: var(--danger); font-size: 12px; }
+.session-cost { font-size: 12px; opacity: 0.8; }
 #session-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1px; min-height: 0; flex: 1; background: var(--border); }
 #session-body[hidden] { display: none; }
-.session-cost { font-size: 12px; opacity: 0.8; }
 #session-body section { background: var(--panel); overflow: auto; padding: 8px 16px 12px; min-height: 0; }
 #session-body h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .session-message { margin: 0 0 8px; }
