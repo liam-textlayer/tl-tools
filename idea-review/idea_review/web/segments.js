@@ -155,7 +155,15 @@
     return null;
   }
 
-  var api = { claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** What an Enter key press asks for: "send-all" for Ctrl+Shift+Enter, "save-draft" for Ctrl+Enter, otherwise null. */
+  function enterKeyAction(event) {
+    if (event.key !== "Enter" || !event.ctrlKey) {
+      return null;
+    }
+    return event.shiftKey ? "send-all" : "save-draft";
+  }
+
+  var api = { enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

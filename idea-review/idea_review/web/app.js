@@ -575,9 +575,16 @@
     area.value = state.texts[key] || "";
     area.addEventListener("input", function () { state.texts[key] = area.value; });
     area.addEventListener("keydown", function (event) {
-      if (event.key === "Enter" && event.ctrlKey) {
+      var action = Segments.enterKeyAction(event);
+      if (action === "save-draft") {
         event.preventDefault();
         submit();
+      } else if (action === "send-all") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (state.data.session.state === "active") {
+          Promise.resolve(submit()).then(sendAllDrafts);
+        }
       }
     });
     return area;
@@ -624,7 +631,7 @@
         if (!area.value.trim()) {
           return;
         }
-        act("/api/threads/" + thread.id + "/messages", { body: area.value }, function () { delete state.texts[key]; });
+        return act("/api/threads/" + thread.id + "/messages", { body: area.value }, function () { delete state.texts[key]; });
       };
       area = textArea(key, "Reply", submitReply);
       card.append(
@@ -657,7 +664,7 @@
         return;
       }
       var body = { start: selection.start, end: selection.end, quote: selection.quote, body: area.value };
-      act("/api/threads", body, function () {
+      return act("/api/threads", body, function () {
         delete state.texts["new"];
         state.composing = false;
         state.selection = null;
@@ -699,7 +706,7 @@
       if (!area.value.trim()) {
         return;
       }
-      act("/api/general-threads", { body: area.value }, function () { delete state.texts["general"]; });
+      return act("/api/general-threads", { body: area.value }, function () { delete state.texts["general"]; });
     };
     area = textArea("general", "Message about the page as a whole", submitMessage);
     return el(
@@ -869,6 +876,19 @@
   });
 
   $("send").addEventListener("click", function () { act("/api/send"); });
+
+  function sendAllDrafts() {
+    if (!$("send").disabled) {
+      act("/api/send");
+    }
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (Segments.enterKeyAction(event) === "send-all") {
+      event.preventDefault();
+      sendAllDrafts();
+    }
+  });
   $("commit").addEventListener("click", function () {
     if (state.data && state.data.file.ok) {
       act("/api/commit", { sha: state.data.file.sha });

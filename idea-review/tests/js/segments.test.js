@@ -169,3 +169,10 @@ test("claudeStatusLabel maps the recorded state and its age to the header label"
   assert.deepStrictEqual(Segments.claudeStatusLabel({ state: "idle", at: now - 99999 }, now), { kind: "idle", text: "Claude is idle" });
   assert.strictEqual(Segments.claudeStatusLabel(null, now), null);
 });
+
+test("enterKeyAction maps Ctrl+Shift+Enter to send-all and Ctrl+Enter to save-draft", () => {
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: true }), "send-all");
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: false }), "save-draft");
+  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: false, shiftKey: true }), null);
+  assert.strictEqual(Segments.enterKeyAction({ key: "a", ctrlKey: true, shiftKey: true }), null);
+});

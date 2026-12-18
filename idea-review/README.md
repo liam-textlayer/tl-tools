@@ -37,7 +37,8 @@ touched. To keep an existing session, move it by hand:
 The document is shown as readable Markdown with the discussion beside it. Select any passage,
 press **Comment**, and write a draft; the comment is anchored to the exact text of the file
 (including emoji and other non-ASCII text), even when the selection crosses formatting. Drafts,
-including replies, are private until **Send**. Threads can be resolved and reopened. Clicking a
+including replies, are private until **Send**; Ctrl+Enter saves the draft being typed and
+Ctrl+Shift+Enter saves it and then sends all drafts. Threads can be resolved and reopened. Clicking a
 highlight or a thread's quote jumps between the two. The message box at the top of the discussion
 panel starts a general thread that is not tied to any passage; it works like any other thread. A thread whose
 quote is no longer in the file is listed under **No longer on the page** and can still be replied to and
