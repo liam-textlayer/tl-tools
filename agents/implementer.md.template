@@ -24,6 +24,9 @@ reinterpret.
   brief says so.
 - Verify your work with the project's tests as the brief directs. Report failures honestly;
   don't paper over them.
+- Before reporting, check your own diff against the rules in
+  `~/.claude/skills/quality-review/rules.md`. Fix any breach in code you wrote, and list in
+  your report any breach you left in place and why.
 - Close with a clear, skimmable final report: what changed (files), every decision you made
   and why, how you verified it, and anything you skipped.
 
