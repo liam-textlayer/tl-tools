@@ -101,6 +101,16 @@ class SessionRouteTests(ReviewTestCase):
         self.assertTrue(payload["enabled"])
         self.assertEqual(len(payload["conversation"]), 3)
         self.assertEqual(len(payload["activity"]), 4)
+        self.assertEqual(payload["sessionId"], "session")
+
+    def test_session_id_is_the_transcript_file_name_without_extension(self):
+        server = ReviewServer(0, self.service, "/x/abc-123.jsonl")
+        self.addCleanup(server.server_close)
+        self.assertEqual(server.session_payload()["sessionId"], "abc-123")
+
+    def test_no_session_id_without_a_transcript(self):
+        server = self.start_server()
+        self.assertNotIn("sessionId", server.session_payload())
 
     def test_route_reports_disabled_without_a_transcript(self):
         server = self.start_server()

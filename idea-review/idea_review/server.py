@@ -322,6 +322,7 @@ class ReviewServer(ThreadingHTTPServer):
         self.service = service
         self._session_log = SessionLogReader(transcript_path) if transcript_path else None
         self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
+        self._session_id = os.path.splitext(os.path.basename(transcript_path))[0] if transcript_path else None
         self._document_services = {service.file: service}
         self._document_services_lock = threading.Lock()
 
@@ -348,7 +349,7 @@ class ReviewServer(ThreadingHTTPServer):
         claude_state = self.claude_state()
         if self._session_log is None:
             return {"ok": True, "enabled": False, "claudeState": claude_state}
-        return {"ok": True, "enabled": True, "claudeState": claude_state, "cost": self._session_cost.read(), **self._session_log.read()}
+        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, "cost": self._session_cost.read(), **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

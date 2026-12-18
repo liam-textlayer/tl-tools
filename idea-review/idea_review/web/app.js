@@ -779,6 +779,24 @@
     }
   }
 
+  var claudeSessionId = null;
+
+  function buildSessionIdRow() {
+    var copyButton = el("button", { type: "button", class: "session-id-copy", text: "Copy" });
+    // Keeps focus in the rename field so clicking Copy does not trigger its save-on-blur.
+    copyButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    copyButton.addEventListener("click", function () {
+      navigator.clipboard.writeText(claudeSessionId).then(function () {
+        copyButton.textContent = "Copied";
+        setTimeout(function () { copyButton.textContent = "Copy"; }, 1500);
+      });
+    });
+    return el("div", { class: "session-id-row" },
+      el("span", { text: "Claude Code session ID: " }),
+      el("code", { text: claudeSessionId }),
+      copyButton);
+  }
+
   function startRename() {
     if (state.renamingSession || !state.data) {
       return;
@@ -787,6 +805,7 @@
     var nameEl = $("file-name");
     var input = el("input", { type: "text", class: "rename-input", maxlength: "200" });
     input.value = state.data.session.name || nameEl.textContent;
+    var idRow = claudeSessionId ? buildSessionIdRow() : null;
     var finished = false;
     function finish(save) {
       if (finished) {
@@ -795,6 +814,9 @@
       finished = true;
       state.renamingSession = false;
       input.remove();
+      if (idRow) {
+        idRow.remove();
+      }
       nameEl.hidden = false;
       if (save) {
         act("/api/name", { name: input.value });
@@ -814,6 +836,9 @@
     input.addEventListener("blur", function () { finish(true); });
     nameEl.hidden = true;
     nameEl.after(input);
+    if (idRow) {
+      input.after(idRow);
+    }
     input.focus();
     input.select();
   }
@@ -1047,6 +1072,7 @@
           return;
         }
         renderClaudeStatus(payload.claudeState);
+        claudeSessionId = payload.sessionId || null;
         if (payload.enabled) {
           sessionPanelEl.hidden = false;
           renderSession(payload);
