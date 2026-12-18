@@ -1,7 +1,6 @@
 #!/bin/bash
 # PostToolUse hook (Skill): when /status-page runs, drop a per-session marker
-# holding the session, transcript, working directory and status file, so the
-# other status-page hooks only act on sessions that opted in.
+# holding the session, transcript, working directory and status file.
 set -euo pipefail
 
 MARKER_DIR="$HOME/.claude/hooks/.status-page-sessions"

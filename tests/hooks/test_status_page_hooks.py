@@ -157,11 +157,34 @@ class MarkerHookTests(StatusPageHookTestCase):
         })
         self.assertFalse(os.path.exists(self.marker))
 
-    def test_prompt_hook_updates_only_marked_sessions(self):
-        self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "prompt": "hi"})
-        self.assertFalse(os.path.exists(self.marker))
+    def test_status_page_prompt_creates_marker(self):
+        completed = self.run_hook("record-status-page-prompt.sh", {
+            "session_id": SESSION, "transcript_path": "/t.jsonl", "cwd": self.cwd,
+            "hook_event_name": "UserPromptSubmit", "prompt": "/status-page",
+        })
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        with open(self.marker, encoding="utf-8") as handle:
+            marker = json.load(handle)
+        self.assertEqual(marker["session_id"], SESSION)
+        self.assertEqual(marker["transcript_path"], "/t.jsonl")
+        self.assertEqual(marker["cwd"], self.cwd)
+        self.assertEqual(marker["status_file"], self.status_file)
+        self.assertGreater(marker["last_prompt_epoch"], 0)
+
+    def test_status_page_prompt_with_arguments_creates_marker(self):
+        self.run_hook("record-status-page-prompt.sh", {
+            "session_id": SESSION, "cwd": self.cwd, "prompt": "/status-page now",
+        })
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_similar_prompt_in_unmarked_session_creates_no_marker(self):
+        for prompt in ("hi", "/status-pages", "please run /status-page"):
+            self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "cwd": self.cwd, "prompt": prompt})
+            self.assertFalse(os.path.exists(self.marker), prompt)
+
+    def test_later_prompt_in_marked_session_updates_last_prompt(self):
         self.write_marker()
-        self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "prompt": "hi"})
+        self.run_hook("record-status-page-prompt.sh", {"session_id": SESSION, "cwd": self.cwd, "prompt": "hi"})
         with open(self.marker, encoding="utf-8") as handle:
             marker = json.load(handle)
         self.assertGreater(marker["last_prompt_epoch"], PROMPT_TIME)
