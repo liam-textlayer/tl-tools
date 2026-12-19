@@ -21,6 +21,7 @@
     waiting: null,
     focusedThread: null,
     plainCodeBlocks: {},
+    viewer: { open: false, threadId: null, index: 0 },
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -484,9 +485,182 @@
     parent.append(el("div", { class: "code-block" }, colored, plain, toggle));
   }
 
+  var STATUS_PAGE_FILE = "STATUS.md";
+  var NEEDS_INPUT_HEADING = "Needs your input";
+  var RIGHT_NOW_HEADING = "Right now";
+  var DISMISSED_KEY_PREFIX = "idea-review.statusItemDismissed:";
+
+  var STATUS_COLLAPSED_KEY_PREFIX = "idea-review.statusBoxCollapsed:";
+
+  function statusBoxStorageKey(heading) {
+    return STATUS_COLLAPSED_KEY_PREFIX + decodeURIComponent(location.pathname.slice(1)) + ":" + heading;
+  }
+
+  function loadStatusBoxCollapsed(heading) {
+    try {
+      return window.localStorage.getItem(statusBoxStorageKey(heading)) === "true";
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function saveStatusBoxCollapsed(heading, collapsed) {
+    try {
+      if (collapsed) {
+        window.localStorage.setItem(statusBoxStorageKey(heading), "true");
+      } else {
+        window.localStorage.removeItem(statusBoxStorageKey(heading));
+      }
+    } catch (error) {
+      /* storage unavailable: the state lasts for this page only */
+    }
+  }
+
+  /* Adds the chevron button that collapses a box down to its heading row. The collapsed state is
+     remembered per page file and heading text, so it survives every re-render of the document. */
+  function addStatusBoxToggle(section, heading) {
+    var toggle = el("button", { class: "status-box-toggle", type: "button" });
+    function show(collapsed) {
+      section.classList.toggle("collapsed", collapsed);
+      toggle.textContent = collapsed ? "\u25B8" : "\u25BE";
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.setAttribute("aria-label", (collapsed ? "Expand section: " : "Collapse section: ") + heading);
+    }
+    show(loadStatusBoxCollapsed(heading));
+    toggle.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    toggle.addEventListener("click", function () {
+      var collapsed = !section.classList.contains("collapsed");
+      show(collapsed);
+      saveStatusBoxCollapsed(heading, collapsed);
+    });
+    section.append(toggle);
+  }
+
+  function statusItemDismissedKey(heading) {
+    return DISMISSED_KEY_PREFIX + decodeURIComponent(location.pathname.slice(1)) + ":" + heading;
+  }
+
+  function isStatusItemDismissed(heading) {
+    try {
+      return window.localStorage.getItem(statusItemDismissedKey(heading)) === "true";
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function saveStatusItemDismissed(heading) {
+    try {
+      window.localStorage.setItem(statusItemDismissedKey(heading), "true");
+    } catch (error) {
+      /* storage unavailable: the item stays hidden for this render only */
+    }
+  }
+
+  /* Adds the dismiss control to an item. Clicking it files a general draft comment saying the item
+     was dismissed, and only once the server accepts that comment is the item hidden and remembered. */
+  function addStatusItemDismiss(item, heading) {
+    var button = el("button", {
+      class: "status-item-dismiss",
+      type: "button",
+      text: "\u00D7",
+      "aria-label": "Dismiss: " + heading,
+      title: "Dismiss",
+    });
+    button.addEventListener("mousedown", function (event) { event.preventDefault(); });
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      post("/api/general-threads", { body: "Dismissed: " + heading })
+        .then(function () {
+          showBanner("");
+          saveStatusItemDismissed(heading);
+          item.hidden = true;
+          return refresh(true);
+        })
+        .catch(function (error) {
+          button.disabled = false;
+          showBanner(error.message, true);
+        });
+    });
+    item.append(button);
+  }
+
+  /* Renders a box's blocks with each level-3 heading and the blocks up to the next one wrapped as a
+     dismissable item. Blocks before the first level-3 heading are rendered as they are. */
+  function appendDismissableItems(parent, group, context) {
+    var current = null;
+    var leading = [];
+    function flush() {
+      if (!current) {
+        return;
+      }
+      var item = el("div", { class: "status-item" });
+      appendBlocks(item, current, context);
+      var heading = item.firstElementChild.textContent.trim();
+      item.hidden = isStatusItemDismissed(heading);
+      addStatusItemDismiss(item, heading);
+      parent.append(item);
+      current = null;
+    }
+    group.forEach(function (block) {
+      if (block.type === "heading" && block.level === 3) {
+        if (leading.length) {
+          appendBlocks(parent, leading, context);
+          leading = [];
+        }
+        flush();
+        current = [block];
+      } else if (current) {
+        current.push(block);
+      } else {
+        leading.push(block);
+      }
+    });
+    if (leading.length) {
+      appendBlocks(parent, leading, context);
+    }
+    flush();
+  }
+
+  /* Puts each level-2 heading and the blocks that follow it in their own box. The box for the
+     questions section is marked as waiting on the person when it holds a level-3 question, and as
+     idle otherwise. Rendering the same blocks inside the boxes leaves every source offset intact. */
+  function appendStatusSections(parent, blocks, context) {
+    var groups = [];
+    blocks.forEach(function (block) {
+      if (block.type === "heading" && block.level === 2) {
+        groups.push([block]);
+      } else if (groups.length) {
+        groups[groups.length - 1].push(block);
+      } else {
+        appendBlocks(parent, [block], context);
+      }
+    });
+    groups.forEach(function (group) {
+      var section = el("section", { class: "status-box" });
+      appendBlocks(section, [group[0]], context);
+      var headingText = section.firstElementChild.textContent.trim();
+      if (headingText === RIGHT_NOW_HEADING) {
+        appendDismissableItems(section, group.slice(1), context);
+      } else {
+        appendBlocks(section, group.slice(1), context);
+      }
+      addStatusBoxToggle(section, headingText);
+      if (headingText === NEEDS_INPUT_HEADING) {
+        var hasQuestion = group.some(function (block) { return block.type === "heading" && block.level === 3; });
+        section.classList.add(hasQuestion ? "needs-input" : "idle");
+      }
+      parent.append(section);
+    });
+  }
+
   /* Footnote definitions are gathered into one section after the body. */
   function appendDocumentBlocks(parent, blocks, context) {
-    appendBlocks(parent, blocks.filter(function (block) { return block.type !== "footnoteDefinition"; }), context);
+    var body = blocks.filter(function (block) { return block.type !== "footnoteDefinition"; });
+    if (context.statusPage) {
+      appendStatusSections(parent, body, context);
+    } else {
+      appendBlocks(parent, body, context);
+    }
     var notes = blocks.filter(function (block) { return block.type === "footnoteDefinition"; });
     if (notes.length) {
       var section = el("section", { class: "footnotes" });
@@ -504,7 +678,7 @@
       return;
     }
     if (!state.showChanges) {
-      var context = { content: data.file.content, marks: threadMarks(data.threads) };
+      var context = { content: data.file.content, marks: threadMarks(data.threads), statusPage: data.session.file === STATUS_PAGE_FILE };
       var fragment = document.createDocumentFragment();
       try {
         appendDocumentBlocks(fragment, Markdown.parse(context.content), context);
@@ -893,10 +1067,131 @@
 
   $("file-name").addEventListener("click", startRename);
 
+  /* ---- keyboard thread viewer ------------------------------------------------- */
+
+  var viewerEl = $("thread-viewer");
+  var viewerDialogEl = $("thread-viewer-dialog");
+  var viewerBodyEl = $("thread-viewer-body");
+
+  function openThreads() {
+    return Segments.splitThreads(state.data.threads).open;
+  }
+
+  /* Distance from the top of the visible document to the thread's quoted text; null when it is not in the document. */
+  function quoteOffsetFromViewTop(thread) {
+    var span = docEl.querySelector('[data-threads~="' + thread.id + '"]');
+    if (!span) {
+      return null;
+    }
+    return span.getBoundingClientRect().top - docEl.getBoundingClientRect().top;
+  }
+
+  function firstThreadAtOrBelowScroll(threads) {
+    var below = threads.filter(function (thread) {
+      var offset = quoteOffsetFromViewTop(thread);
+      return offset !== null && offset >= 0;
+    });
+    return below.length ? below[0] : threads[0];
+  }
+
+  /* The thread the viewer shows. When it has left the open list (resolved, say) the viewer moves to the thread now at its position. */
+  function viewerThread(threads) {
+    if (!threads.length) {
+      return null;
+    }
+    var found = threads.findIndex(function (thread) { return thread.id === state.viewer.threadId; });
+    var index = found >= 0 ? found : Math.min(state.viewer.index, threads.length - 1);
+    state.viewer.index = index;
+    state.viewer.threadId = threads[index].id;
+    return threads[index];
+  }
+
+  function renderViewer(data) {
+    viewerEl.hidden = !state.viewer.open;
+    if (!state.viewer.open) {
+      viewerBodyEl.replaceChildren();
+      return;
+    }
+    var threads = Segments.splitThreads(data.threads).open;
+    var thread = viewerThread(threads);
+    var bodyScroll = viewerBodyEl.scrollTop;
+    $("thread-viewer-title").textContent = thread && thread.general ? "General comment" : "Thread";
+    $("thread-viewer-count").textContent = thread ? state.viewer.index + 1 + " of " + threads.length : "";
+    viewerBodyEl.replaceChildren(
+      thread ? renderThread(thread, data.session.state === "active") : el("p", { class: "empty", text: "No open threads" })
+    );
+    viewerBodyEl.scrollTop = bodyScroll;
+  }
+
+  function focusViewerReply() {
+    var area = viewerBodyEl.querySelector("textarea");
+    if (area) {
+      area.focus({ preventScroll: true });
+    } else {
+      viewerDialogEl.focus({ preventScroll: true });
+    }
+  }
+
+  function showViewerThread(thread) {
+    state.viewer.open = true;
+    state.viewer.threadId = thread ? thread.id : null;
+    if (thread) {
+      showInDocument(thread);
+    } else {
+      renderAll();
+    }
+    focusViewerReply();
+  }
+
+  function closeViewer() {
+    state.viewer.open = false;
+    renderAll();
+  }
+
+  function stepViewer() {
+    var threads = openThreads();
+    if (!state.viewer.open) {
+      showViewerThread(threads.length ? firstThreadAtOrBelowScroll(threads) : null);
+      return;
+    }
+    var current = viewerThread(threads);
+    showViewerThread(current ? threads[(state.viewer.index + 1) % threads.length] : null);
+  }
+
+  viewerEl.addEventListener("click", function (event) {
+    if (event.target === viewerEl) {
+      closeViewer();
+    }
+  });
+  $("thread-viewer-close").addEventListener("click", closeViewer);
+
+  /* Ctrl+L opens the viewer and then steps through the open threads; Escape closes it. Typing elsewhere is left alone. */
+  document.addEventListener("keydown", function (event) {
+    if (!state.data) {
+      return;
+    }
+    if (event.key === "Escape" && state.viewer.open) {
+      event.preventDefault();
+      closeViewer();
+      return;
+    }
+    var plainCtrlL = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l";
+    if (!plainCtrlL) {
+      return;
+    }
+    var active = document.activeElement;
+    if (isTextEntryTarget(active) && !viewerEl.contains(active)) {
+      return;
+    }
+    event.preventDefault();
+    stepViewer();
+  });
+
   function renderAll() {
     var data = state.data;
     var focus = document.activeElement;
     var focusKey = focus && focus.dataset ? focus.dataset.key : null;
+    var focusInViewer = !!focus && viewerEl.contains(focus);
     var caret = focusKey ? [focus.selectionStart, focus.selectionEnd] : null;
     var documentScroll = docEl.scrollTop;
     var threadScroll = threadsEl.scrollTop;
@@ -906,6 +1201,7 @@
     renderBar(data);
     renderDocument(data);
     renderThreads(data);
+    renderViewer(data);
 
     docEl.scrollTop = documentScroll;
     renderToc(data);
@@ -913,11 +1209,14 @@
     threadsEl.scrollTop = threadScroll;
     resolvedListEl.scrollTop = resolvedScroll;
     if (focusKey) {
-      var restored = document.querySelector('[data-key="' + focusKey.replace(/"/g, "") + '"]');
+      var scope = focusInViewer && state.viewer.open ? viewerEl : document;
+      var restored = scope.querySelector('[data-key="' + focusKey.replace(/"/g, "") + '"]');
       if (restored) {
         restored.focus({ preventScroll: true });
         restored.setSelectionRange(caret[0], caret[1]);
       }
+    } else if (focusInViewer && state.viewer.open) {
+      viewerDialogEl.focus({ preventScroll: true });
     } else if (selection && !state.composing) {
       restoreSelection(selection);
     }
@@ -964,7 +1263,7 @@
   });
 
   commentButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
-  commentButton.addEventListener("click", function () {
+  function startComment() {
     if (!state.selection) {
       return;
     }
@@ -975,6 +1274,22 @@
     if (area) {
       area.focus();
     }
+  }
+
+  commentButton.addEventListener("click", startComment);
+
+  function isTextEntryTarget(target) {
+    return !!target && !!target.closest && !!target.closest("input, textarea, [contenteditable]:not([contenteditable=false])");
+  }
+
+  /* Ctrl-O comments on the highlighted document text whenever the Comment button is showing. */
+  document.addEventListener("keydown", function (event) {
+    var plainCtrlO = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o";
+    if (!plainCtrlO || isTextEntryTarget(document.activeElement) || state.composing || commentButton.hidden) {
+      return;
+    }
+    event.preventDefault();
+    startComment();
   });
 
   docEl.addEventListener("click", function (event) {
@@ -1248,7 +1563,7 @@
   var SESSION_HEIGHT_MAX_FRACTION = 0.85;
   var SESSION_HEIGHT_STEP = 24;
   var sessionResizerEl = $("session-resizer");
-  var sessionToggleEl = $("session-toggle");
+  var sessionHeadEl = $("session-head");
   var sessionHeight = null;
   var sessionResizeFrame = 0;
 
@@ -1340,12 +1655,29 @@
     }
   });
 
-  sessionToggleEl.addEventListener("click", function () {
+  function toggleSession() {
     sessionOpen = !sessionOpen;
     sessionBodyEl.hidden = !sessionOpen;
     sessionPanelEl.classList.toggle("collapsed", !sessionOpen);
-    this.textContent = sessionOpen ? "Hide" : "Show";
-    this.setAttribute("aria-expanded", String(sessionOpen));
+    sessionHeadEl.setAttribute("aria-expanded", String(sessionOpen));
+  }
+
+  function isNestedControl(target) {
+    var control = target.closest("button, a, input, select, textarea");
+    return control !== null && control !== sessionHeadEl && sessionHeadEl.contains(control);
+  }
+
+  sessionHeadEl.addEventListener("click", function (event) {
+    if (!isNestedControl(event.target)) {
+      toggleSession();
+    }
+  });
+
+  sessionHeadEl.addEventListener("keydown", function (event) {
+    if ((event.key === "Enter" || event.key === " ") && event.target === sessionHeadEl) {
+      event.preventDefault();
+      toggleSession();
+    }
   });
 
   var savedSessionHeight = loadSessionHeight();

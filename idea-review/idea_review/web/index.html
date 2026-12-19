@@ -37,7 +37,13 @@
     <div id="agents-list"></div>
   </div>
 </div>
-<div id="banner" role="status" aria-live="polite" hidden></div>
+<div id="thread-viewer" role="dialog" aria-modal="true" aria-label="Thread viewer" hidden>
+  <div id="thread-viewer-dialog" tabindex="-1">
+    <div class="panel-head"><strong id="thread-viewer-title">Thread</strong><span id="thread-viewer-count"></span><button id="thread-viewer-close" type="button" aria-label="Close">Close</button></div>
+    <div id="thread-viewer-body"></div>
+  </div>
+</div>
+<div id="banner"role="status" aria-live="polite" hidden></div>
 <main>
   <aside id="sidebar" aria-label="Contents and tasks">
     <nav id="toc" aria-label="Table of contents"></nav>
@@ -49,11 +55,10 @@
 </main>
 <aside id="session-panel" aria-label="Claude Code session" hidden>
   <div id="session-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize session drawer" aria-controls="session-panel" tabindex="0"></div>
-  <div class="panel-head">
+  <div id="session-head" class="panel-head" role="button" tabindex="0" aria-expanded="true" aria-controls="session-body">
     <strong>Session</strong>
     <span id="session-cost" class="session-cost"></span>
     <span id="session-note" class="session-note"></span>
-    <button id="session-toggle" type="button" aria-expanded="true" aria-controls="session-body">Hide</button>
   </div>
   <div id="session-body">
     <section aria-label="Conversation"><h2>Conversation</h2><div id="session-conversation"></div></section>
@@ -67,7 +72,7 @@
   </div>
   <div id="resolved-list"></div>
 </aside>
-<button id="comment-button" type="button" class="primary floating" hidden>Comment</button>
+<button id="comment-button" type="button" title="Comment on selection (Ctrl-O)" class="primary floating" hidden>Comment</button>
 <script src="/_idea-review/vendor/markdown-lib.js" data-manual></script>
 <script src="/_idea-review/markdown.js"></script>
 <script src="/_idea-review/segments.js"></script>
