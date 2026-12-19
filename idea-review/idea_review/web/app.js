@@ -1073,8 +1073,10 @@
   var viewerDialogEl = $("thread-viewer-dialog");
   var viewerBodyEl = $("thread-viewer-body");
 
-  function openThreads() {
-    return Segments.splitThreads(state.data.threads).open;
+  /* Every unresolved thread: those quoting text on the page in page order, then those whose quoted text is gone. */
+  function unresolvedThreads(threads) {
+    var split = Segments.splitThreads(threads);
+    return split.open.concat(split.gone);
   }
 
   /* Distance from the top of the visible document to the thread's quoted text; null when it is not in the document. */
@@ -1094,7 +1096,7 @@
     return below.length ? below[0] : threads[0];
   }
 
-  /* The thread the viewer shows. When it has left the open list (resolved, say) the viewer moves to the thread now at its position. */
+  /* The thread the viewer shows. When it has left the unresolved list (resolved, say) the viewer moves to the thread now at its position. */
   function viewerThread(threads) {
     if (!threads.length) {
       return null;
@@ -1112,7 +1114,7 @@
       viewerBodyEl.replaceChildren();
       return;
     }
-    var threads = Segments.splitThreads(data.threads).open;
+    var threads = unresolvedThreads(data.threads);
     var thread = viewerThread(threads);
     var bodyScroll = viewerBodyEl.scrollTop;
     $("thread-viewer-title").textContent = thread && thread.general ? "General comment" : "Thread";
@@ -1149,7 +1151,7 @@
   }
 
   function stepViewer() {
-    var threads = openThreads();
+    var threads = unresolvedThreads(state.data.threads);
     if (!state.viewer.open) {
       showViewerThread(threads.length ? firstThreadAtOrBelowScroll(threads) : null);
       return;
@@ -1165,7 +1167,7 @@
   });
   $("thread-viewer-close").addEventListener("click", closeViewer);
 
-  /* Ctrl+L opens the viewer and then steps through the open threads; Escape closes it. Typing elsewhere is left alone. */
+  /* Ctrl+L opens the viewer and then steps through the unresolved threads; Escape closes it. Typing elsewhere is left alone. */
   document.addEventListener("keydown", function (event) {
     if (!state.data) {
       return;
