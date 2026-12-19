@@ -5,10 +5,11 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 
 from idea_review.server import ReviewServer
-from idea_review.session_log import read_session_log, tool_summary
+from idea_review.session_log import SessionLogReader, read_session_log, tool_summary
 from .support import ReviewTestCase
 
 
@@ -77,6 +78,61 @@ class SessionLogTests(unittest.TestCase):
     def test_tool_summary_falls_back_to_the_first_text_field(self):
         self.assertEqual(tool_summary("Custom", {"count": 3, "note": "hello"}), "Custom hello")
         self.assertEqual(tool_summary("Custom", {}), "Custom")
+
+
+class SubagentTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = os.path.join(self.directory.name, "session.jsonl")
+        self.folder = os.path.join(self.directory.name, "session", "subagents")
+
+    def write_log(self, lines):
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def write_agent(self, agent_id, meta, steps, age_seconds=0):
+        os.makedirs(self.folder, exist_ok=True)
+        transcript = os.path.join(self.folder, "agent-%s.jsonl" % agent_id)
+        lines = [json.dumps(_entry("assistant", [{"type": "tool_use", "id": "s%d" % number, "name": name, "input": {"file_path": path}}], "2030-01-01T10:0%d:00.000Z" % number, isSidechain=True, agentId=agent_id)) for number, (name, path) in enumerate(steps)]
+        with open(transcript, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + '\n{"type": "assistant", "message": {"content": [{"type": "tool_')
+        if meta is not None:
+            with open(os.path.join(self.folder, "agent-%s.meta.json" % agent_id), "w", encoding="utf-8") as handle:
+                json.dump(meta, handle)
+        old = time.time() - age_seconds
+        os.utime(transcript, (old, old))
+
+    def launch(self, tool_use_id, description, subagent_type, model, time_stamp):
+        return json.dumps(_entry("assistant", [{"type": "tool_use", "id": tool_use_id, "name": "Agent", "input": {"description": description, "subagent_type": subagent_type, "model": model, "prompt": "p"}}], time_stamp))
+
+    def test_finished_and_running_subagents_are_listed(self):
+        self.write_log([
+            self.launch("toolu_a", "Restyle the stylesheet", "implementer", "sonnet", "2030-01-01T10:00:00.000Z"),
+            json.dumps({**_entry("user", [{"type": "tool_result", "tool_use_id": "toolu_a", "content": "launched"}], "2030-01-01T10:00:01.000Z"), "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "aaa"}}),
+            self.launch("toolu_b", "Find the data", "investigator", "haiku", "2030-01-01T10:05:00.000Z"),
+            json.dumps(_entry("user", "<task-notification>\n<task-id>aaa</task-id>\n<tool-use-id>toolu_a</tool-use-id>\n<status>completed</status>\n</task-notification>", "2030-01-01T10:06:00.000Z")),
+        ])
+        self.write_agent("aaa", {"agentType": "implementer", "description": "Restyle the stylesheet", "toolUseId": "toolu_a", "model": "sonnet"}, [("Read", "/a.css"), ("Edit", "/style.css")])
+        self.write_agent("bbb", {"agentType": "investigator", "description": "Find the data", "toolUseId": "toolu_b", "model": "haiku"}, [("Grep", "/x")])
+        subagents = SessionLogReader(self.path).read()["subagents"]
+        self.assertEqual(subagents, [
+            {"agentId": "bbb", "description": "Find the data", "type": "investigator", "model": "haiku", "state": "running", "started": "2030-01-01T10:05:00.000Z", "latestStep": "Grep /x"},
+            {"agentId": "aaa", "description": "Restyle the stylesheet", "type": "implementer", "model": "sonnet", "state": "done", "started": "2030-01-01T10:00:00.000Z", "latestStep": "Edit /style.css"},
+        ])
+
+    def test_missing_meta_falls_back_to_the_launch_and_a_silent_agent_is_quiet(self):
+        self.write_log([
+            self.launch("toolu_a", "Killed early", "implementer", "opus", "2030-01-01T10:00:00.000Z"),
+            json.dumps({**_entry("user", [{"type": "tool_result", "tool_use_id": "toolu_a", "content": "launched"}], "2030-01-01T10:00:01.000Z"), "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "aaa"}}),
+        ])
+        self.write_agent("aaa", None, [("Read", "/a.css")], age_seconds=11 * 60)
+        [subagent] = SessionLogReader(self.path).read()["subagents"]
+        self.assertEqual((subagent["description"], subagent["type"], subagent["model"], subagent["state"]), ("Killed early", "implementer", "opus", "quiet"))
+
+    def test_no_subagents_folder_gives_an_empty_list(self):
+        self.write_log([json.dumps(_entry("user", "hello", "2030-01-01T10:00:00.000Z"))])
+        self.assertEqual(SessionLogReader(self.path).read()["subagents"], [])
 
 
 class SessionRouteTests(ReviewTestCase):

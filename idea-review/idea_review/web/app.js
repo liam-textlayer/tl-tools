@@ -1104,6 +1104,50 @@
     }
   }
 
+  var agentsToggleEl = $("agents-toggle");
+  var agentsModalEl = $("agents-modal");
+  var agentsListEl = $("agents-list");
+
+  function formatStarted(iso) {
+    var date = new Date(iso);
+    return isNaN(date.getTime()) ? "" : "started " + formatClock(iso);
+  }
+
+  function renderSubagents(subagents) {
+    agentsToggleEl.hidden = false;
+    agentsToggleEl.textContent = "Agents (" + subagents.length + ")";
+    if (!subagents.length) {
+      agentsListEl.replaceChildren(el("div", { class: "agents-empty", text: "No sub-agents yet" }));
+      return;
+    }
+    agentsListEl.replaceChildren.apply(agentsListEl, subagents.map(function (agent) {
+      return el("div", { class: "agent-row" },
+        el("div", { class: "agent-line" },
+          el("strong", { class: "agent-description", text: agent.description }),
+          el("span", { class: "badge agent-state " + agent.state, text: agent.state })),
+        el("div", { class: "agent-meta", text: [agent.type, agent.model, formatStarted(agent.started)].filter(Boolean).join(" · ") }),
+        agent.latestStep ? el("div", { class: "agent-step", text: agent.latestStep }) : null);
+    }));
+  }
+
+  function setAgentsModalOpen(open) {
+    agentsModalEl.hidden = !open;
+    agentsToggleEl.setAttribute("aria-expanded", String(open));
+  }
+
+  agentsToggleEl.addEventListener("click", function () { setAgentsModalOpen(agentsModalEl.hidden); });
+  $("agents-close").addEventListener("click", function () { setAgentsModalOpen(false); });
+  agentsModalEl.addEventListener("click", function (event) {
+    if (event.target === agentsModalEl) {
+      setAgentsModalOpen(false);
+    }
+  });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && !agentsModalEl.hidden) {
+      setAgentsModalOpen(false);
+    }
+  });
+
   function renderClaudeStatus(claudeState) {
     var label = Segments.claudeStatusLabel(claudeState, Date.now() / 1000);
     var statusEl = $("claude-status");
@@ -1191,6 +1235,7 @@
         if (payload.enabled) {
           sessionPanelEl.hidden = false;
           renderSession(payload);
+          renderSubagents(payload.subagents || []);
         }
       })
       .catch(renderRecycleServerGone)

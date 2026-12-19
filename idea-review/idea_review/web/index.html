@@ -21,6 +21,7 @@
     <button id="toc-toggle" type="button" aria-pressed="true" aria-controls="sidebar" title="Show or hide contents (T)">Contents</button>
     <button id="show-changes" type="button" aria-pressed="false">Show changes</button>
     <label id="removed-option" hidden><input type="checkbox" id="show-removed" checked> Removed words</label>
+    <button id="agents-toggle" type="button" aria-haspopup="dialog" aria-controls="agents-modal" hidden>Agents (0)</button>
     <button id="resolved-toggle" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
   </div>
   <div class="actions">
@@ -30,6 +31,12 @@
     <button id="stop" type="button" class="danger" disabled>Stop</button>
   </div>
 </header>
+<div id="agents-modal" role="dialog" aria-modal="true" aria-label="Sub-agents" hidden>
+  <div id="agents-dialog">
+    <div class="panel-head"><strong>Sub-agents</strong><button id="agents-close" type="button" aria-label="Close">Close</button></div>
+    <div id="agents-list"></div>
+  </div>
+</div>
 <div id="banner" role="status" aria-live="polite" hidden></div>
 <main>
   <aside id="sidebar" aria-label="Contents and tasks">
