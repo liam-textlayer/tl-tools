@@ -687,11 +687,13 @@
           { class: "row" },
           el("button", {
             type: "button",
+            class: "primary",
             text: "Add reply draft",
             onclick: submitReply,
           }),
           el("button", {
             type: "button",
+            class: thread.status === "resolved" ? "" : "resolve",
             text: thread.status === "resolved" ? "Reopen" : "Resolve",
             onclick: function () { act("/api/threads/" + thread.id + (thread.status === "resolved" ? "/reopen" : "/resolve")); },
           })

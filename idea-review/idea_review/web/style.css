@@ -25,6 +25,9 @@ button:disabled { opacity: 0.45; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #04101f; font-weight: 600; }
 button.primary:hover:not(:disabled) { background: #74b8ff; border-color: #74b8ff; }
 button.primary:active:not(:disabled) { background: #3a8de6; border-color: #3a8de6; }
+button.resolve { background: var(--success); border-color: var(--success); color: #06210f; font-weight: 600; }
+button.resolve:hover:not(:disabled) { background: #98e2ae; border-color: #98e2ae; }
+button.resolve:active:not(:disabled) { background: #69c486; border-color: #69c486; }
 button.danger { color: var(--danger); }
 button.danger:hover:not(:disabled) { background: #2a1819; border-color: #6b2f2f; }
 button.link { border: 0; background: none; color: var(--accent); padding: 0 4px; }
@@ -158,6 +161,7 @@ body.resizing-threads { cursor: col-resize; user-select: none; }
 .message { margin-top: 6px; }
 .message .body { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.agent .meta strong { color: var(--accent); }
+.message.agent { background: var(--raised-hover); padding: 4px 6px; border-radius: 3px; }
 .recycle-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .recycle-status[hidden] { display: none; }
 .recycle-status code { color: var(--text); user-select: all; }
@@ -231,6 +235,7 @@ body.resizing-session { cursor: row-resize; user-select: none; }
 .markdown th, .markdown td { border: 1px solid var(--border); padding: 2px 6px; text-align: left; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); }
 .session-message.assistant .meta strong { color: var(--accent); }
+.session-message.assistant { background: var(--raised); padding: 4px 6px; border-radius: 3px; }
 .session-step { display: flex; gap: 8px; margin: 0 0 3px; font-size: 13px; }
 .session-step time { flex: none; color: var(--muted); font-size: 12px; }
 .session-step .text { min-width: 0; overflow-wrap: anywhere; }
