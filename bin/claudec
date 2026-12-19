@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run `claudes` and let the status page recycle the session: when the page's recycle
 request reaches the ready state, end the running session and continue it in a fresh one
-in the same terminal. Any arguments are passed straight through to `claudes`.
+in the same terminal. Any arguments are passed straight through to `claudes`; with no
+arguments the session starts by opening the status page.
 
 While it runs it records its pid in <cwd>/.status-page/claudec.json so the page knows a
 recycle can be carried out here. The handover is signalled by <cwd>/.status-page/recycle.json
@@ -26,6 +27,8 @@ WATCH_INTERVAL_SECONDS = 0.5
 GRACE_SECONDS = 5
 # A continuing session that exits non-zero this soon after starting is taken to have failed to start.
 STARTUP_FAILURE_SECONDS = 10
+
+OPENING_INSTRUCTION = "Invoke the status-page skill now with the Skill tool (skill name `status-page`)."
 
 FIRST_INSTRUCTION = (
     "Invoke the status-page skill now with the Skill tool (skill name `status-page`); "
@@ -99,7 +102,7 @@ def report_continuation_failure(command):
 
 
 def main():
-    command = ["claudes", *sys.argv[1:]]
+    command = ["claudes", *sys.argv[1:]] if sys.argv[1:] else ["claudes", OPENING_INSTRUCTION]
     continuing = False
     STATUS_DIRECTORY.mkdir(exist_ok=True)
     PID_FILE.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
