@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Run `claudes` and let the status page recycle the session: when the page's recycle
+request reaches the ready state, end the running session and continue it in a fresh one
+in the same terminal. Any arguments are passed straight through to `claudes`.
+
+While it runs it records its pid in <cwd>/.status-page/claudec.json so the page knows a
+recycle can be carried out here. The handover is signalled by <cwd>/.status-page/recycle.json
+with "state": "ready" and the "session_id" to continue."""
+
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+
+STATUS_DIRECTORY = Path.cwd() / ".status-page"
+PID_FILE = STATUS_DIRECTORY / "claudec.json"
+RECYCLE_FILE = STATUS_DIRECTORY / "recycle.json"
+
+WATCH_INTERVAL_SECONDS = 0.5
+GRACE_SECONDS = 5
+# A continuing session that exits non-zero this soon after starting is taken to have failed to start.
+STARTUP_FAILURE_SECONDS = 10
+
+FIRST_INSTRUCTION = (
+    "Invoke the status-page skill now with the Skill tool (skill name `status-page`); "
+    "it reuses the existing status page as is. Then continue the work from the handover "
+    "note at the top of `Right now` in .status-page/STATUS.md."
+)
+
+
+def ready_session_id():
+    """The session id in recycle.json once its state is ready, else None."""
+    try:
+        recorded = json.loads(RECYCLE_FILE.read_text(encoding="utf-8"))
+        if recorded["state"] == "ready" and isinstance(recorded["session_id"], str):
+            return recorded["session_id"] or None
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def end_gracefully(child):
+    """Interrupt the child, terminate it after a grace period, kill it as a last resort."""
+    for sending in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        if child.poll() is not None:
+            return
+        child.send_signal(sending)
+        try:
+            child.wait(timeout=GRACE_SECONDS)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def watch_for_recycle(child, finished, found):
+    """Poll recycle.json until the child exits; on a ready handover record its session id and end the child."""
+    while not finished.is_set():
+        session_id = ready_session_id()
+        if session_id is not None:
+            found.append(session_id)
+            end_gracefully(child)
+            return
+        finished.wait(WATCH_INTERVAL_SECONDS)
+
+
+def run_until_exit_or_recycle(command):
+    """Run command in this terminal; returns (exit code, session id to continue or None, seconds it ran)."""
+    started = time.monotonic()
+    child = subprocess.Popen(command)
+    finished = threading.Event()
+    found = []
+    watcher = threading.Thread(target=watch_for_recycle, args=(child, finished, found), daemon=True)
+    watcher.start()
+    code = child.wait()
+    finished.set()
+    watcher.join()
+    return code, found[0] if found else None, time.monotonic() - started
+
+
+def remove_if_present(path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def report_continuation_failure(command):
+    print(
+        "claudec: the continuing session did not start. Run it yourself with:\n"
+        f"  {shlex.join(command[:2])}",
+        file=sys.stderr,
+    )
+
+
+def main():
+    command = ["claudes", *sys.argv[1:]]
+    continuing = False
+    STATUS_DIRECTORY.mkdir(exist_ok=True)
+    PID_FILE.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    # A leftover request from an earlier run must not end the session that is about to start.
+    remove_if_present(RECYCLE_FILE)
+    # Interrupts are meant for the child; a handler (unlike ignoring) is not inherited by it.
+    signal.signal(signal.SIGINT, lambda signal_number, frame: None)
+    try:
+        while True:
+            try:
+                code, session_id, seconds = run_until_exit_or_recycle(command)
+            except FileNotFoundError:
+                if continuing:
+                    report_continuation_failure(command)
+                else:
+                    print(f"claudec: cannot run {command[0]}: not found on PATH", file=sys.stderr)
+                return 127
+            if session_id is None:
+                if continuing and code != 0 and seconds < STARTUP_FAILURE_SECONDS:
+                    report_continuation_failure(command)
+                return code
+            remove_if_present(RECYCLE_FILE)
+            command = ["claudes-from", session_id, "--then", FIRST_INSTRUCTION]
+            continuing = True
+    finally:
+        remove_if_present(PID_FILE)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

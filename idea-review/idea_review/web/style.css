@@ -158,6 +158,11 @@ body.resizing-threads { cursor: col-resize; user-select: none; }
 .message { margin-top: 10px; }
 .message .body { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message.agent .meta strong { color: var(--accent); }
+.recycle-status { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.recycle-status[hidden] { display: none; }
+.recycle-status code { color: var(--text); user-select: all; }
+.recycle-status button { padding: 1px 8px; font-size: 12px; }
+button[hidden] { display: none; }
 .claude-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .claude-status[hidden] { display: none; }
 .claude-status .spinner { width: 11px; height: 11px; border: 2px solid var(--border-strong); border-top-color: var(--success); border-radius: 50%; animation: claude-spin 0.8s linear infinite; }

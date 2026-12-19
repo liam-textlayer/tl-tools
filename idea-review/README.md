@@ -67,6 +67,8 @@ stderr as `{"ok": false, "error": {...}}`. Exit codes: 0 ok, 1 failure, 2 usage,
     idea-review task edit --file FILE ID TEXT
     idea-review task list --file FILE
 
+    idea-review recycle-ready --file FILE     # the handover for a requested recycle is written
+
 A general thread (started from the message box) has `"general": true`, `"quote"` (`"quote_preview"` in `list`)
 `null` and a `position` of `{"state": "general", "start_line": null, "end_line": null}`; every other thread has
 `"general": false`. Answer it with `reply` like any other thread.
@@ -184,6 +186,34 @@ name and its main argument, cut to 160 characters) and Claude's reasoning text w
 400 characters). Only the last 4 MiB of the log is read. Lines that do not parse are skipped, and a log that
 cannot be read gives empty lists and a note in the panel header. The panel is fed by the read-only route
 `GET /_idea-review/api/session`, which answers `{"enabled": false}` without `--transcript`.
+
+### Recycling a long session
+
+With a session panel (`--transcript`), the page header has a **Recycle** button. Pressing it (after a
+confirmation) writes `<root>/recycle.json` (`{"state": "requested", "session_id", "at"}`, the session id being
+the transcript's file name without `.jsonl`) and records a `recycle` event, which `idea-review wait` returns.
+The skill then brings the page and tasks up to date, writes a handover note at the top of `Right now`, answers
+pending comments and runs `idea-review recycle-ready --file STATUS.md`, which sets the state to `ready`. **Cancel**
+beside "Handing over…" removes the request (`POST /_idea-review/api/recycle/cancel`).
+
+`claudec` (linked into `~/bin` by `./install`) is `claudes` with this built in: run it instead of `claudes`, with
+the same arguments. While it runs it records its pid in `<cwd>/.status-page/claudec.json`. When `recycle.json` turns
+`ready` it ends the running session (SIGINT, then SIGTERM after 5 seconds, then SIGKILL), deletes `recycle.json`
+and runs `claudes-from SESSION_ID --then ...` in the same terminal, so the continuing session's first instruction is
+to invoke `status-page`, which reuses the existing page. It repeats this for every recycle; when a session ends any
+other way, `claudec` exits with its exit code. If `claudes-from` fails to start it prints the command and exits
+non-zero.
+
+`serve` remembers its port in `<root>/.idea-review/port` and, without `--port`, listens on it again when it is
+free, so the open browser tab reconnects by itself to the continuing session's server. The page shows
+"Waiting for the new session…" meanwhile.
+
+Without `claudec` (the session route reports `claudec: false` when `claudec.json` is missing or names a dead
+process), the server stays up after `ready` and the page shows `claudes-from SESSION_ID` with a **Copy** button:
+quit Claude and paste it into a terminal in the same folder.
+
+`GET /_idea-review/api/session` reports `recycle` (`null`, `"requested"` or `"ready"`, only for a request made for
+the session it shows) and `claudec`.
 
 ## Tests
 

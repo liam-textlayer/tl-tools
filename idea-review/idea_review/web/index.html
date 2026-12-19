@@ -13,6 +13,7 @@
     <strong id="file-name" title="Rename">Loading…</strong>
     <span id="session-state" class="badge"></span>
     <span id="claude-status" class="claude-status" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="claude-status-text"></span></span>
+    <span id="recycle-status" class="recycle-status" role="status" hidden></span>
   </div>
   <div id="diff-summary" class="summary" aria-live="polite"></div>
   <div class="options">
@@ -24,6 +25,7 @@
   <div class="actions">
     <button id="send" type="button" class="primary" title="Send all drafts (Ctrl+Shift+Enter)" disabled>Send</button>
     <button id="commit" type="button" disabled>Commit</button>
+    <button id="recycle" type="button" title="End this Claude Code session and continue it in a fresh one" hidden>Recycle</button>
     <button id="stop" type="button" class="danger" disabled>Stop</button>
   </div>
 </header>

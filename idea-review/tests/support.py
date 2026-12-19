@@ -69,8 +69,8 @@ class ReviewTestCase(unittest.TestCase):
         stream = completed.stdout if completed.returncode in (0, 3) else completed.stderr
         return completed.returncode, json.loads(stream.strip().splitlines()[-1])
 
-    def start_server(self):
-        server = ReviewServer(0, self.service)
+    def start_server(self, transcript_path=None):
+        server = ReviewServer(0, self.service, transcript_path)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 

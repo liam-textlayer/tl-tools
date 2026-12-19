@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
@@ -26,6 +27,9 @@ from .store import ReviewStore
 APP_ROUTE_PREFIX = "/_idea-review"
 DOCUMENT_SUFFIX = ".md"
 CLAUDE_STATE_FILE = "claude-state.json"
+RECYCLE_FILE = "recycle.json"
+CLAUDEC_FILE = "claudec.json"
+PORT_FILE = "port"
 
 WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MAX_BODY_BYTES = 256 * 1024
@@ -76,6 +80,66 @@ FRAMED_FILE_CONTENT_SECURITY_POLICY = (
 THREAD_ACTION_PATTERN = re.compile(r"^/api/threads/(\d+)/(messages|resolve|reopen)$")
 TASK_CLEAR_PATTERN = re.compile(r"^/api/tasks/(\d+)/clear$")
 DRAFT_DELETE_PATTERN = re.compile(r"^/api/messages/(\d+)/delete$")
+
+
+def read_recycle(root):
+    """The {"state", "session_id", "at"} object in the root's recycle.json, or None when it is missing or unreadable."""
+    try:
+        with open(os.path.join(real_root(root), RECYCLE_FILE), encoding="utf-8") as handle:
+            recorded = json.load(handle)
+        if recorded["state"] in ("requested", "ready") and isinstance(recorded["session_id"], str):
+            return recorded
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def write_recycle(root, state, session_id, at=None):
+    """Replace the root's recycle.json in one step, so a reader never sees a partial file."""
+    path = os.path.join(real_root(root), RECYCLE_FILE)
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump({"state": state, "session_id": session_id, "at": time.time() if at is None else at}, handle)
+    os.replace(temporary, path)
+
+
+def delete_recycle(root):
+    try:
+        os.remove(os.path.join(real_root(root), RECYCLE_FILE))
+    except FileNotFoundError:
+        pass
+
+
+def claudec_present(root):
+    """Whether the root's claudec.json names a process that is still running."""
+    try:
+        with open(os.path.join(real_root(root), CLAUDEC_FILE), encoding="utf-8") as handle:
+            pid = json.load(handle)["pid"]
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def remembered_port(root):
+    """The port the last server for this root listened on, or None."""
+    try:
+        with open(os.path.join(real_root(root), STATE_DIRECTORY, PORT_FILE), encoding="utf-8") as handle:
+            port = int(handle.read().strip())
+    except (OSError, ValueError):
+        return None
+    return port if 0 < port <= 65535 else None
+
+
+def remember_port(root, port):
+    directory = os.path.join(real_root(root), STATE_DIRECTORY)
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, PORT_FILE), "w", encoding="utf-8") as handle:
+        handle.write(str(port))
 
 
 def _require_fields(body, spec):
@@ -300,6 +364,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if path == "/api/stop":
             _require_fields(body, {})
             return service.stop()
+        if path == "/api/recycle":
+            _require_fields(body, {})
+            return self.server.request_recycle(service)
+        if path == "/api/recycle/cancel":
+            _require_fields(body, {})
+            delete_recycle(self.server.service.root)
+            return {}
         if path == "/api/tasks/clear-done":
             _require_fields(body, {})
             return service.clear_done_tasks()
@@ -352,12 +423,35 @@ class ReviewServer(ThreadingHTTPServer):
             pass
         return None
 
+    def request_recycle(self, service):
+        """Ask the agent to hand over this Claude Code session: write recycle.json and record a recycle event."""
+        root = self.service.root
+        if self._session_id is None:
+            raise ReviewError("no_transcript", "Recycling needs the server to be started with --transcript", 409)
+        current = read_recycle(root)
+        if current is not None and current["state"] == "ready":
+            raise ReviewError("already_ready", "The handover is already done", 409)
+        write_recycle(root, "requested", self._session_id)
+        try:
+            return service.request_recycle(self._session_id)
+        except ReviewError:
+            delete_recycle(root)
+            raise
+
+    def recycle_state(self):
+        """"requested" or "ready" for a recycle of the session shown by this server, else None."""
+        recorded = read_recycle(self.service.root)
+        if recorded is None or recorded["session_id"] != self._session_id:
+            return None
+        return recorded["state"]
+
     def session_payload(self):
-        """Whether Claude is working or idle, plus the Claude Code session shown beside the page when one was given to serve."""
+        """Whether Claude is working or idle, the recycle state, plus the Claude Code session shown beside the page when one was given to serve."""
         claude_state = self.claude_state()
+        recycle = {"recycle": self.recycle_state(), "claudec": claudec_present(self.service.root)}
         if self._session_log is None:
-            return {"ok": True, "enabled": False, "claudeState": claude_state}
-        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, "cost": self._session_cost.read(), **self._session_log.read()}
+            return {"ok": True, "enabled": False, "claudeState": claude_state, **recycle}
+        return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, **recycle, "cost": self._session_cost.read(), "contextTokens": self._session_cost.read_context_tokens(), **self._session_log.read()}
 
     def url(self):
         return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])

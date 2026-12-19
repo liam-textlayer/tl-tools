@@ -23,6 +23,8 @@ If `ROOT/STATUS.md` is missing, create it with a title line and exactly these se
 
 Write `<session name>` as a short name for what the session is about; the page shows it as its header and browser tab title. When the user has renamed the session in the browser, `idea-review list` reports it as `name`; use that name for the `# ` title line instead of your own, and keep it when you rewrite the page. Fill the sections in from the session so far, and add a task (section 5) for each piece of work under way. `Needs your input` holds numbered questions for the user.
 
+If this session was started by `claudes-from` (its first message says it continues an earlier session) and the page exists, reuse the page as is: keep the title, sections and tasks, read the handover note at the top of `Right now` and carry on from it, and rewrite the note once you are past it.
+
 ## 2. Start the server
 
 First find this session's log. Among the files in `~/.claude/hooks/.status-page-sessions/`, take the marker (JSON) whose `cwd` equals the current directory, the most recently modified if several, and read its `transcript_path` as `TRANSCRIPT`. If no marker matches or the log file does not exist, start without it and tell the user the session panel will not appear.
@@ -44,6 +46,7 @@ Keep a `CURSOR`. It is opaque text: pass it back unchanged.
 3. Run `IR wait --root ROOT --file STATUS.md --after CURSOR --timeout none` as its own background Bash task (`run_in_background`) and do not poll its output. When it finishes, read its output and set `CURSOR` to the returned `cursor`. Process its events in order:
    - `send`: `IR list --root ROOT --file STATUS.md`, handle every pending thread (step 4), then start the next background wait with the new cursor.
    - `commit`: nothing to do but start the next background wait.
+   - `recycle`: the user pressed **Recycle**; hand the session over (step 6) instead of starting another wait.
    - `stop`: the user is finished; do not start another wait (step 5).
 
 ## 4. Handle a thread
@@ -66,6 +69,19 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 - Answer every pending comment in its thread before you end a turn.
 - The page renders text between two `$` signs as a math formula, so write a literal dollar sign as `\$` (e.g. `\$10.50`).
 
-## 6. Finish
+## 6. Recycle
+
+Do this on a `recycle` event, in order:
+
+1. Bring `ROOT/STATUS.md` and the task list up to date.
+2. Write a short handover note at the top of `Right now`: what is in progress and what comes next.
+3. Answer every pending comment (step 4).
+4. Run `IR recycle-ready --root ROOT --file STATUS.md`. Its output has `session_id` and `claudec`.
+5. If `claudec` is true, stop the server background task and every listener (`wait`) background task you started (TaskStop), then end the turn with one line saying the session is being recycled. The wrapper ends this session and starts the continuing one by itself.
+6. If `claudec` is false, leave the server running so the page can show the command, stop only the listener tasks, and end the turn with one line telling the user to quit Claude and run `claudes-from SESSION_ID` (the `session_id` from step 4) in a terminal in this folder.
+
+Do not start another wait after a recycle.
+
+## 7. Finish
 
 When the user presses **Stop**, stop the server background task you started (TaskStop) and give a short summary.

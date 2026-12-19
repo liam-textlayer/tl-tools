@@ -105,6 +105,28 @@ def read_responses(path):
     return responses
 
 
+def read_context_tokens(path):
+    """The prompt size of the last main-conversation API response in one log (input plus cache writes plus cache reads), or None when it has none."""
+    context_tokens = None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+                    continue
+                message = entry.get("message")
+                usage = message.get("usage") if isinstance(message, dict) else None
+                if not isinstance(usage, dict):
+                    continue
+                context_tokens = _count(usage.get("input_tokens")) + _count(usage.get("cache_creation_input_tokens")) + _count(usage.get("cache_read_input_tokens"))
+    except OSError:
+        return None
+    return context_tokens
+
+
 def summarise_responses(responses):
     """The cost summary of a collection of (model, tokens) responses."""
     models = {}
@@ -148,6 +170,7 @@ class SessionCostReader:
         self.path = path
         self._lock = threading.Lock()
         self._per_file = {}
+        self._context_cache = None
 
     def _responses_of(self, path):
         try:
@@ -169,3 +192,15 @@ class SessionCostReader:
             for path in paths:
                 responses.update(self._responses_of(path))
             return summarise_responses(responses.values())
+
+    def read_context_tokens(self):
+        """The size of the session's current context window, re-read only when the session log has changed."""
+        with self._lock:
+            try:
+                info = os.stat(self.path)
+                stamp = (info.st_mtime_ns, info.st_size)
+            except OSError:
+                return None
+            if self._context_cache is None or self._context_cache[0] != stamp:
+                self._context_cache = (stamp, read_context_tokens(self.path))
+            return self._context_cache[1]

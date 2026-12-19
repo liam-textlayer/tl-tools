@@ -2,7 +2,7 @@
 """Symlink skills from skills/, plus the idea-review/review-file
 and idea-review/status-page skills, into ~/.claude/skills, hooks
 from hooks/ into ~/.claude/hooks, agents from agents/
-into ~/.claude/agents, the claudes, clauder and claudes-from wrapper scripts
+into ~/.claude/agents, the claudes, clauder, claudec and claudes-from wrapper scripts
 into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
 scripts into ~/bin. Also registers the status-page hooks in ~/.claude/settings.json
 (backing the file up first when it changes). Also clones or updates Codeflow under
@@ -46,6 +46,7 @@ IMPLEMENTER_DEST = AGENTS_DEST / "implementer.md"
 CODING_GUIDELINES_SRC = REPO_ROOT / "agents" / "coding-guidelines.md"
 CLAUDES_SRC = REPO_ROOT / "bin" / "claudes"
 CLAUDER_SRC = REPO_ROOT / "bin" / "clauder"
+CLAUDEC_SRC = REPO_ROOT / "bin" / "claudec"
 CLAUDES_FROM_SRC = REPO_ROOT / "bin" / "claudes-from"
 HARNESS_FROM_SRC = REPO_ROOT / "bin" / "harness-from"
 PI_WRITE_SRC = REPO_ROOT / "bin" / "pi-write"
@@ -284,6 +285,9 @@ def main():
 
     if CLAUDER_SRC.is_file():
         link_entries(CLAUDER_SRC.parent, BIN_DEST, [CLAUDER_SRC])
+
+    if CLAUDEC_SRC.is_file():
+        link_entries(CLAUDEC_SRC.parent, BIN_DEST, [CLAUDEC_SRC])
 
     if CLAUDES_FROM_SRC.is_file():
         link_entries(CLAUDES_FROM_SRC.parent, BIN_DEST, [CLAUDES_FROM_SRC])
