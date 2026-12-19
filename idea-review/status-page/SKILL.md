@@ -72,6 +72,8 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 - Keep the task list in step with the work using `IR task ...` (all take `--root ROOT --file STATUS.md`): `IR task add ... 'TEXT'` when a piece of work starts (it prints the task `id`), `IR task set ... ID done` when it is finished, `IR task set ... ID needs_input` when you are blocked on the user (put the question under `Needs your input`, and reword the task with `IR task edit` to name its question number, e.g. "Draft the migration: see **Needs your input**, question 1"), and `IR task set ... ID open` once they have answered. `IR task edit ... ID 'TEXT'` rewords a task and `IR task list ...` shows them all. Task text may use inline Markdown. Never clear tasks; the user clears them in the browser.
 - Answer every pending comment in its thread before you end a turn.
 - The page renders text between two `$` signs as a math formula, so write a literal dollar sign as `\$` (e.g. `\$10.50`).
+- When rewriting the page for a new question or topic, keep earlier answers and findings the user has not yet dealt with (for example as their own `###` subsection under `Right now`); do not replace them. Remove them only when the user asks to clear the page.
+- Never save a memory (do not write to Claude Code's memory folder or `MEMORY.md`). Anything meant to apply to sessions in general belongs in this skill or in documentation committed to the repository that the skill points to; tell the user and add it there instead.
 
 ## 6. Recycle
 
