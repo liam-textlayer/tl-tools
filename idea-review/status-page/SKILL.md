@@ -60,6 +60,7 @@ Decide what the comment asks:
 - A change to the work: make the change in the work itself, then `IR reply --root ROOT --file STATUS.md THREAD_ID 'what you did'`.
 - A question or disagreement: if the answer is short, reply in the thread with it; if it is substantial, write it on the page and reply with a pointer to it. Change nothing unless warranted.
 - An answer to a numbered question under `Needs your input`: remove that question from `Needs your input`, act on the answer, and set its task back to `open` (section 5).
+- A general comment whose body is `Dismissed: <heading>`: the user dismissed that item under `Right now`. Delete that `###` item from the page and reply in one line that it is removed. Do not dismiss items yourself.
 
 Never resolve, reopen, send, commit, or stop for the human; those are their actions in the browser.
 
@@ -68,11 +69,11 @@ Never resolve, reopen, send, commit, or stop for the human; those are their acti
 - Rewrite `ROOT/STATUS.md` before ending every turn so it matches where the work stands. A Stop hook blocks the turn's end otherwise.
 - Keep the `# <session name>` first line. Keep the name unless the user asks for a new one, and change it when they ask, in the terminal or in a comment. An existing page without a name gets one added the next time you rewrite it.
 - Keep it short: a few lines per section, written for someone glancing at it.
-- `Working on` says what the session is trying to achieve. `Right now` says what you are doing at this moment, or that you are waiting. `Needs your input` lists only questions you cannot proceed without, each as its own `### N. <question>` heading so it appears in the page's contents list on the left, with any detail beneath it.
+- `Working on` says what the session is trying to achieve. `Right now` holds one `### <short heading>` item per piece of news (what you are doing, a result, an answer), each with a few lines beneath; text before the first `###` is not dismissable. `Needs your input` lists only questions you cannot proceed without, each as its own `### N. <question>` heading so it appears in the page's contents list on the left, with any detail beneath it.
 - Keep the task list in step with the work using `IR task ...` (all take `--root ROOT --file STATUS.md`): `IR task add ... 'TEXT'` when a piece of work starts (it prints the task `id`), `IR task set ... ID done` when it is finished, `IR task set ... ID needs_input` when you are blocked on the user (put the question under `Needs your input`, and reword the task with `IR task edit` to name its question number, e.g. "Draft the migration: see **Needs your input**, question 1"), and `IR task set ... ID open` once they have answered. `IR task edit ... ID 'TEXT'` rewords a task and `IR task list ...` shows them all. Task text may use inline Markdown. Never clear tasks; the user clears them in the browser.
 - Answer every pending comment in its thread before you end a turn.
 - The page renders text between two `$` signs as a math formula, so write a literal dollar sign as `\$` (e.g. `\$10.50`).
-- When rewriting the page for a new question or topic, keep earlier answers and findings the user has not yet dealt with (for example as their own `###` subsection under `Right now`); do not replace them. Remove them only when the user asks to clear the page.
+- When rewriting the page for a new question or topic, keep earlier answers and findings the user has not yet dealt with (for example as their own `###` subsection under `Right now`); do not replace them. Remove them only when the user asks to clear the page or dismisses them.
 - Never save a memory (do not write to Claude Code's memory folder or `MEMORY.md`). Anything meant to apply to sessions in general belongs in this skill or in documentation committed to the repository that the skill points to; tell the user and add it there instead.
 
 ## 6. Recycle
