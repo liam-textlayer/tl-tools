@@ -5,10 +5,10 @@ from hooks/ into ~/.claude/hooks, agents from agents/
 into ~/.claude/agents, the claudes, clauder, claudec and claudes-from wrapper scripts
 into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
 scripts into ~/bin. Also registers the status-page hooks in ~/.claude/settings.json
-(backing the file up first when it changes). Also clones or updates Codeflow under
-~/.local/share/tl-tools/codeflow and installs it as a uv tool. Also renders the
-phase-worker and implementer agents from their templates, with the shared
-coding guidelines spliced in, into ~/.claude/agents/phase-worker.md and
+(backing the file up first when it changes). Also checks out a pinned Codeflow commit
+under ~/.local/share/tl-tools/codeflow, cloning it if needed, and installs it as a
+uv tool. Also renders the phase-worker and implementer agents from their templates,
+with the shared coding guidelines spliced in, into ~/.claude/agents/phase-worker.md and
 ~/.claude/agents/implementer.md as real files.
 
 Links into this repo that no longer resolve are removed from every destination
@@ -54,6 +54,7 @@ PIC_SRC = REPO_ROOT / "bin" / "pic"
 SIDECAR_SRC = REPO_ROOT / "bin" / "sidecar"
 BIN_DEST = Path.home() / "bin"
 CODEFLOW_CLONE_URL = "https://github.com/TextLayer-Sandbox/codeflow.git"
+CODEFLOW_COMMIT = "7ab30c49b128bc52ec564e681094d34b9ebfebe2"
 CODEFLOW_CHECKOUT = Path.home() / ".local" / "share" / "tl-tools" / "codeflow"
 SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 PI_SKILLS_DEST = Path.home() / ".pi" / "agent" / "skills"
@@ -153,16 +154,25 @@ def install_codeflow() -> None:
         print(f"warning: codeflow not installed, {' and '.join(missing)} not found on PATH")
         return
 
-    if CODEFLOW_CHECKOUT.is_dir():
-        fetched = run_quietly(["git", "-C", str(CODEFLOW_CHECKOUT), "pull", "--ff-only"])
-        action = "updated"
-    else:
+    if not CODEFLOW_CHECKOUT.is_dir():
         CODEFLOW_CHECKOUT.parent.mkdir(parents=True, exist_ok=True)
-        fetched = run_quietly(["git", "clone", CODEFLOW_CLONE_URL, str(CODEFLOW_CHECKOUT)])
-        action = "cloned"
+        if not run_quietly(["git", "clone", CODEFLOW_CLONE_URL, str(CODEFLOW_CHECKOUT)]):
+            print(
+                f"warning: codeflow left as it was, could not clone {CODEFLOW_CLONE_URL}"
+                f" to get commit {CODEFLOW_COMMIT}"
+            )
+            return
 
-    if not fetched:
-        print(f"warning: codeflow not installed, could not get {CODEFLOW_CLONE_URL}")
+    git = ["git", "-C", str(CODEFLOW_CHECKOUT)]
+    # A missing commit is expected after a bump, so this probe prints nothing.
+    probe = [*git, "cat-file", "-e", f"{CODEFLOW_COMMIT}^{{commit}}"]
+    if subprocess.run(probe, capture_output=True).returncode != 0:
+        if not run_quietly([*git, "fetch", "origin"]):
+            print(f"warning: codeflow left as it was, could not fetch commit {CODEFLOW_COMMIT}")
+            return
+
+    if not run_quietly([*git, "checkout", "--detach", CODEFLOW_COMMIT]):
+        print(f"warning: codeflow left as it was, could not check out commit {CODEFLOW_COMMIT}")
         return
 
     if not run_quietly(
@@ -171,7 +181,7 @@ def install_codeflow() -> None:
         print("warning: codeflow checkout is present but `uv tool install` failed")
         return
 
-    print(f"codeflow: {action} {CODEFLOW_CHECKOUT} and installed with uv tool")
+    print(f"codeflow: installed {CODEFLOW_COMMIT[:7]} from {CODEFLOW_CHECKOUT} with uv tool")
 
 
 def command_runs_script(command: str, script_name: str) -> bool:
