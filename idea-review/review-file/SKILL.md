@@ -15,13 +15,13 @@ Launcher: the `idea-review` file in the parent folder of this skill's real locat
 
 Group the files by root: files that sit in the same folder, or below a folder they share, use that folder as one `ROOT`; files elsewhere get their own `ROOT`. For each file, let `NAME` be its path relative to its `ROOT`.
 
-## 2. Start the servers
+## 2. Start `serve`
 
 For each `ROOT`, run as a background Bash task (`run_in_background`), keeping its task id, with `NAME` the first file of that root:
 
 `IR serve NAME --root ROOT --resume --open`
 
-One server covers every Markdown file under its `ROOT`; the other files of that root are reachable at their own paths on the same server, so do not start more servers for them. Each root has its own server and its own review data. Do not block on them. Read each task's output until a line `{"ok": true, "type": "serving", "url": ...}` appears (re-read a few times, briefly). If a task exits or prints an error instead, report the error and stop that root; do not wait. Give the user each file's URL (the server's URL plus the file's path) and tell them to comment, **Send** to hand comments to you, and **Stop** when done. They can also follow links to other files under the root.
+One `serve` covers every Markdown file under its `ROOT`; the other files of that root are reachable at their own addresses, so do not run `serve` again for them. All roots share one server, and each root has its own address and its own review data. Do not block on them. Read each task's output until a line `{"ok": true, "type": "serving", "url": ...}` appears (re-read a few times, briefly). If a task exits or prints an error instead, report the error and stop that root; do not wait. Give the user each file's URL (for the first file, the printed `url`; for another, the same `url` with the path after `/s/<id>/` replaced by that file's path) and tell them to comment, **Send** to hand comments to you, and **Stop** when done. They can also follow links to other files under the root.
 
 ## 3. Catch up, then loop
 
@@ -48,4 +48,4 @@ Edit only the file the comment is on, unless the instructions you were invoked w
 
 ## 5. Finish
 
-Stop each root's server background task that you started (TaskStop) and give a short summary of what was changed and answered. If the human pressed Commit and then Stop, the accepted version is what you leave.
+Stop each root's `serve` background task that you started (TaskStop) and give a short summary of what was changed and answered. If the human pressed Commit and then Stop, the accepted version is what you leave.

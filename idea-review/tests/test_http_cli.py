@@ -1,17 +1,24 @@
 """The HTTP server and the command line, exercised for real."""
 
 import http.client
+import http.server
 import json
 import os
+import shutil
+import signal
+import stat
 import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
+from idea_review import server as review_server
+from idea_review import shared_server
 from idea_review.files import read_review_file
 from idea_review.store import ReviewStore
 
-from .support import ReviewTestCase
+from .support import INITIAL_TEXT, LAUNCHER, ReviewTestCase, ServeTestCase
 
 
 class HttpTests(ReviewTestCase):
@@ -23,6 +30,7 @@ class HttpTests(ReviewTestCase):
     def request(self, method, path, body=None, headers=None, host=None):
         if method == "POST" and "?" not in path:
             path += "?doc=" + self.file_name
+        path = self.scoped(path)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         merged = {"Host": host or "127.0.0.1:%d" % self.port}
         merged.update(headers or {})
@@ -35,6 +43,14 @@ class HttpTests(ReviewTestCase):
         data = response.read()
         connection.close()
         return response.status, response.getheaders(), data
+
+    def scoped(self, path):
+        """The address of a document, page API or sibling file path under the page id; server-wide paths are unchanged."""
+        server_wide = ("/_idea-review/app.js", "/_idea-review/markdown.js", "/_idea-review/segments.js",
+                       "/_idea-review/style.css", "/_idea-review/vendor/")
+        if path == "/" or path.startswith(server_wide):
+            return path
+        return "/s/%s%s" % (self.server.page_id, path)
 
     def post(self, path, body):
         origin = {"Origin": "http://127.0.0.1:%d" % self.port}
@@ -156,11 +172,11 @@ class HttpTests(ReviewTestCase):
         self.write_sibling("sources/b.md", "# B\n\nText of b.\n")
         self.file_name = "a.md"
         self.open_session()
-        self.server.service = self.service
+        page_id = self.join(self.server)
         self.assertEqual(self.request("GET", "/sources/b.md")[0], 200)
         self.assertIn(b'id="show-changes"', self.request("GET", "/sources/b.md")[2])
         status, headers, _ = self.request("GET", "/")
-        self.assertEqual((status, dict(headers)["Location"]), (302, "/a.md"))
+        self.assertEqual((status, dict(headers)["Location"]), (302, "/s/%s/a.md" % page_id))
         a_threads_before = self.cli_for("a.md", "list", "--status", "all")[1]["threads"]
         cursor = self.cli_all_files("wait", "--timeout", "0")[1]["cursor"]
         self.assertEqual(self.post("/_idea-review/api/threads?doc=sources/b.md",
@@ -434,20 +450,6 @@ class CliTests(ReviewTestCase):
         events = json.loads(output)["events"]
         self.assertEqual(events[0]["payload"]["messages"][0]["body"], "Hello")
 
-    def test_serve_reports_url_and_survives_restart(self):
-        launcher = self.cli_launcher()
-        process = subprocess.Popen(
-            [sys.executable, "-I", launcher, "serve", "doc.md", "--root", self.root],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        )
-        self.addCleanup(process.kill)
-        info = json.loads(process.stdout.readline())
-        self.assertTrue(info["url"].startswith("http://127.0.0.1:"))
-        self.assertFalse(info["created"])
-        process.terminate()
-        process.wait(10)
-        process.stdout.close()
-
     def write_file_named(self, name, text):
         with open(os.path.join(self.root, name), "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -456,3 +458,302 @@ class CliTests(ReviewTestCase):
     def cli_launcher():
         from .support import LAUNCHER
         return LAUNCHER
+
+
+class PageTests(ReviewTestCase):
+    """Page ids, the page list and open tab tracking on an in-process server."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = self.start_server()
+        self.port = self.server.server_address[1]
+
+    def request(self, method, path, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {"Origin": "http://127.0.0.1:%d" % self.port, "Content-Type": "application/json"}
+        connection.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, data
+
+    def listed(self):
+        return {(page["folder"], page["file"]): page for page in json.loads(self.request("GET", "/_idea-review/api/pages")[1])["pages"]}
+
+    def test_unknown_ids_and_addresses_without_an_id_are_not_found(self):
+        for path in ("/doc.md", "/s/0123456789ab/doc.md", "/s/0123456789ab/_idea-review/api/state?doc=doc.md",
+                     "/s/0123456789ab/_idea-review/api/session", "/s/0123456789ab/_idea-review/files/a.html?doc=doc.md",
+                     "/_idea-review/api/state?doc=doc.md", "/_idea-review/api/session"):
+            self.assertEqual(self.request("GET", path)[0], 404, path)
+        for path in ("/s/0123456789ab/_idea-review/api/send?doc=doc.md", "/_idea-review/api/send?doc=doc.md",
+                     "/_idea-review/api/pages"):
+            self.assertEqual(self.request("POST", path, {})[0], 404, path)
+
+    def test_listing_names_pages_and_flags_those_needing_input(self):
+        page = self.listed()[self.root, "doc.md"]
+        self.assertEqual((page["name"], page["needs_input"], page["live"]), ("Title", False, True))
+        self.assertEqual(page["address"], "/s/%s/doc.md" % self.server.page_id)
+        self.assertEqual(page["id"], self.server.page_id)
+        self.assertGreater(page["joined"], 0)
+        self.service.set_name("Chosen")
+        self.service.agent_add_task("decide")
+        self.service.agent_set_task_state(1, "needs_input")
+        page = self.listed()[self.root, "doc.md"]
+        self.assertEqual((page["name"], page["needs_input"]), ("Chosen", True))
+
+    def test_listing_survives_bad_databases_and_missing_folders_and_creates_nothing(self):
+        for name in ("never.md", "broken.md"):
+            with open(os.path.join(self.root, name), "w") as handle:
+                handle.write("text\n")
+            self.join(self.server, name)
+        with open(os.path.join(self.root, ".idea-review", "broken.md.db"), "w") as handle:
+            handle.write("not a database" * 100)
+        gone = os.path.join(self.root, "gone")
+        os.mkdir(gone)
+        gone_id, lock = shared_server.register_page(self.server.home, gone, "doc.md", None)
+        lock.close()
+        shutil.rmtree(gone)
+        pages = self.listed()
+        self.assertEqual(pages[self.root, "doc.md"]["name"], "Title")
+        self.assertEqual(pages[self.root, "never.md"]["name"], "never.md")
+        self.assertEqual(pages[self.root, "broken.md"]["name"], "broken.md")
+        self.assertEqual((pages[gone, "doc.md"]["live"], pages[gone, "doc.md"]["needs_input"]), (False, False))
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".idea-review", "never.md.db")))
+        self.assertFalse(os.path.exists(gone))
+        self.assertEqual(self.request("GET", "/s/%s/doc.md" % gone_id)[0], 404)
+        self.assertEqual(self.request("GET", "/s/%s/doc.md" % self.server.page_id)[0], 200)
+        self.assertEqual(self.request("GET", "/")[0], 302)
+
+    def test_redirect_prefers_a_live_page_and_says_when_there_are_none(self):
+        self.assertEqual(self.server.default_address(), "/s/%s/doc.md" % self.server.page_id)
+        other = os.path.join(self.root, "other")
+        os.mkdir(other)
+        other_id, lock = shared_server.register_page(self.server.home, other, "a.md", None)
+        self.assertEqual(self.server.default_address(), "/s/%s/a.md" % other_id)
+        lock.close()
+        self.assertEqual(self.server.default_address(), "/s/%s/doc.md" % self.server.page_id)
+        shutil.rmtree(os.path.join(self.server.home, "registrations"))
+        status, body = self.request("GET", "/")
+        self.assertEqual((status, body), (200, b"There are no review pages.\n"))
+
+    def test_a_tab_counts_as_open_until_it_closes_or_stops_polling(self):
+        api = "/s/%s/_idea-review/api/" % self.server.page_id
+        self.assertFalse(self.server.health()["tab_open"])
+        self.request("GET", api + "state?doc=doc.md&tab=one")
+        self.assertTrue(self.server.health()["tab_open"])
+        self.assertEqual(self.request("POST", api + "tab-closed", {"tab": "one"})[0], 200)
+        self.assertFalse(self.server.health()["tab_open"])
+        self.request("GET", api + "state?doc=doc.md&tab=one")
+        self.assertTrue(self.server.health()["tab_open"])
+        later = time.monotonic() + review_server.TAB_OPEN_SECONDS + 1
+        with mock.patch.object(review_server.time, "monotonic", return_value=later):
+            self.assertFalse(self.server.health()["tab_open"])
+
+
+class SharedServerTests(ServeTestCase):
+    def status_root(self):
+        root = self.make_folder()
+        with open(os.path.join(root, "STATUS.md"), "w", encoding="utf-8") as handle:
+            handle.write(INITIAL_TEXT)
+        return root
+
+    def serve_two(self):
+        roots = [self.status_root(), self.status_root()]
+        return roots, [self.serve(root, "STATUS.md") for root in roots]
+
+    def wait_command(self, root, *arguments):
+        completed = subprocess.run(
+            [sys.executable, "-I", LAUNCHER, "wait", "--file", "STATUS.md", "--root", root, *arguments],
+            capture_output=True, text=True, timeout=30,
+        )
+        return completed.returncode, json.loads(completed.stdout)
+
+    def live_by_folder(self):
+        return {page["folder"]: page["live"] for page in self.pages()}
+
+    def server_starts(self):
+        with open(os.path.join(self.home, "server.log"), encoding="utf-8") as handle:
+            return sum(line.startswith("Server started") for line in handle)
+
+    def test_two_sessions_share_one_address_and_stay_separate(self):
+        roots, served = self.serve_two()
+        first, second = (info["url"] for _, info in served)
+        origin = "http://127.0.0.1:%d" % self.port
+        self.assertNotEqual(first, second)
+        for url in (first, second):
+            self.assertTrue(url.startswith(origin + "/s/"), url)
+            self.assertEqual(self.fetch(url[len(origin):])[0], 200)
+        self.assertEqual(stat.S_IMODE(os.stat(self.home).st_mode), 0o700)
+        cursors = [str(self.wait_command(root, "--timeout", "0")[1]["cursor"]) for root in roots]
+        api = first[len(origin):].rsplit("/", 1)[0] + "/_idea-review/api/"
+        self.assertEqual(self.fetch(api + "general-threads?doc=STATUS.md", {"body": "for the first"})[0], 200)
+        self.assertEqual(self.fetch(api + "send?doc=STATUS.md", {})[0], 200)
+        code, waited = self.wait_command(roots[0], "--after", cursors[0], "--timeout", "5")
+        self.assertEqual((code, waited["events"][0]["payload"]["messages"][0]["body"]), (0, "for the first"))
+        code, waited = self.wait_command(roots[1], "--after", cursors[1], "--timeout", "1")
+        self.assertEqual((code, waited["events"]), (3, []))
+        status, headers, _ = self.fetch("/")
+        self.assertEqual((status, origin + headers["Location"]), (302, second))
+
+    def test_a_killed_serve_ends_only_its_own_session(self):
+        roots, served = self.serve_two()
+        process, info = served[0]
+        server_pid = self.health()["pid"]
+        process.kill()
+        # End of output shows the server holds none of the command's pipes.
+        process.communicate(timeout=10)
+        self.assertEqual(self.live_by_folder(), {roots[0]: False, roots[1]: True})
+        self.assertEqual(self.fetch(info["url"].split(str(self.port), 1)[1])[0], 200)
+        self.assertEqual(self.health()["pid"], server_pid)
+
+    def test_a_terminated_serve_leaves_the_server_and_registration(self):
+        root = self.status_root()
+        process, info = self.serve(root, "STATUS.md")
+        self.assertFalse(os.path.exists(os.path.join(root, ".idea-review", "port")))
+        process.terminate()
+        self.assertEqual(process.wait(10), 0)
+        self.assertEqual(self.live_by_folder(), {root: False})
+        again, rejoined = self.serve(root, "STATUS.md")
+        self.assertEqual((rejoined["url"], rejoined["created"]), (info["url"], False))
+        self.assertEqual(self.live_by_folder(), {root: True})
+
+    def test_a_killed_server_is_started_again_with_both_sessions(self):
+        roots, _ = self.serve_two()
+        before = self.health()["pid"]
+        os.kill(before, signal.SIGKILL)
+        self.wait_for(lambda: (self.health() or {}).get("pid") not in (None, before))
+        self.assertEqual(self.live_by_folder(), {roots[0]: True, roots[1]: True})
+
+    def test_commands_started_together_start_one_server(self):
+        roots = [self.status_root() for _ in range(4)]
+        processes = [self.start_serve(root, "STATUS.md") for root in roots]
+        for process in processes:
+            self.serving_line(process)
+        self.assertEqual(self.server_starts(), 1)
+        self.assertEqual(len(self.pages()), 4)
+
+    def test_a_foreign_program_on_the_port_is_an_error(self):
+        class Foreign(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                self.wfile.write(b"hello")
+
+        foreign = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Foreign)
+        self.addCleanup(foreign.server_close)
+        self.addCleanup(foreign.shutdown)
+        threading.Thread(target=foreign.serve_forever, daemon=True).start()
+        process = self.start_serve(self.root, self.file_name)
+        output, errors = process.communicate(timeout=40)
+        self.assertEqual((process.returncode, output), (1, ""))
+        self.assertEqual(json.loads(errors.strip().splitlines()[-1])["error"]["code"], "port_in_use")
+
+    def test_a_server_from_different_source_is_replaced_once(self):
+        package = os.path.dirname(LAUNCHER)
+        copy = os.path.join(self.scratch, "copy")
+        shutil.copytree(package, copy, ignore=shutil.ignore_patterns("tests", "__pycache__", "node_modules"))
+        with open(os.path.join(copy, "idea_review", "errors.py"), "a") as handle:
+            handle.write("# changed\n")
+        old_root, new_root = self.status_root(), self.status_root()
+        self.serve(old_root, "STATUS.md", launcher=os.path.join(copy, "idea-review"))
+        old = self.health()
+        self.serve(new_root, "STATUS.md")
+        new = self.health()
+        self.assertNotEqual(new["pid"], old["pid"])
+        self.assertEqual(new["fingerprint"], shared_server.source_fingerprint())
+        self.assertNotEqual(old["fingerprint"], new["fingerprint"])
+        time.sleep(5)
+        self.assertEqual(self.health()["pid"], new["pid"])
+        self.assertEqual(self.live_by_folder(), {old_root: True, new_root: True})
+
+    def test_joining_again_uses_the_new_transcript(self):
+        root = self.status_root()
+        for name in ("first", "second"):
+            path = os.path.join(self.scratch, name + ".jsonl")
+            open(path, "w").close()
+            _, info = self.serve(root, "STATUS.md", "--transcript", path)
+            api = info["url"].split(str(self.port), 1)[1].rsplit("/", 1)[0]
+            session = json.loads(self.fetch(api + "/_idea-review/api/session?doc=STATUS.md")[2])
+            self.assertEqual(session["sessionId"], name)
+
+    def test_the_session_payload_says_whether_the_page_is_live(self):
+        roots, served = self.serve_two()
+
+        def live(index):
+            api = served[index][1]["url"].split(str(self.port), 1)[1].rsplit("/", 1)[0]
+            return json.loads(self.fetch(api + "/_idea-review/api/session?doc=STATUS.md")[2])["live"]
+
+        self.assertEqual((live(0), live(1)), (True, True))
+        served[0][0].kill()
+        served[0][0].wait(10)
+        self.assertEqual((live(0), live(1)), (False, True))
+        self.serve(roots[0], "STATUS.md")
+        self.assertEqual((live(0), live(1)), (True, True))
+
+    def test_a_page_is_live_while_any_serve_of_its_folder_runs(self):
+        folder, elsewhere = self.status_root(), self.status_root()
+        with open(os.path.join(folder, "b.md"), "w", encoding="utf-8") as handle:
+            handle.write(INITIAL_TEXT)
+
+        def serve_with_transcript(root, file, name):
+            path = os.path.join(self.scratch, name + ".jsonl")
+            open(path, "w").close()
+            process, info = self.serve(root, file, "--transcript", path)
+            return process, info["url"].split(str(self.port), 1)[1]
+
+        def stop(process):
+            process.kill()
+            process.wait(10)
+
+        def page(address):
+            """(live in the session payload, live in the page list, transcript id) of one page."""
+            api, document = address.rsplit("/", 1)
+            session = json.loads(self.fetch(api + "/_idea-review/api/session?doc=" + document)[2])
+            [row] = [row for row in self.pages() if row["address"] == address]
+            return session["live"], row["live"], session["sessionId"]
+
+        _, other = serve_with_transcript(elsewhere, "STATUS.md", "other")
+        b_process, b = serve_with_transcript(folder, "b.md", "for-b")
+        stop(b_process)
+        self.assertEqual(page(b), (False, False, "for-b"))
+        self.assertEqual(page(other), (True, True, "other"))
+        a_process, a = serve_with_transcript(folder, "STATUS.md", "for-a")
+        self.assertEqual(page(b), (True, True, "for-a"))
+        self.assertEqual(page(a), (True, True, "for-a"))
+        self.assertEqual(page(other), (True, True, "other"))
+        stop(a_process)
+        self.assertEqual(page(b), (False, False, "for-b"))
+        self.assertEqual(page(a), (False, False, "for-a"))
+        self.assertEqual(page(other), (True, True, "other"))
+
+    def test_the_page_list_names_the_user_home(self):
+        self.serve(self.status_root(), "STATUS.md")
+        listing = json.loads(self.fetch("/_idea-review/api/pages")[2])
+        self.assertEqual(listing["user_home"], os.path.realpath(os.path.expanduser("~")))
+
+    def test_open_opens_a_tab_only_when_none_is_open(self):
+        opened = os.path.join(self.scratch, "opened")
+        browser = os.path.join(self.scratch, "browser")
+        with open(browser, "w") as handle:
+            handle.write('#!/bin/sh\necho "$1" >> "%s"\n' % opened)
+        os.chmod(browser, 0o700)
+        self.env["BROWSER"] = browser
+        root = self.status_root()
+
+        def opened_urls():
+            if not os.path.exists(opened):
+                return []
+            with open(opened) as handle:
+                return handle.read().split()
+
+        _, info = self.serve(root, "STATUS.md", "--open")
+        self.wait_for(lambda: opened_urls() == [info["url"]])
+        api = info["url"].split(str(self.port), 1)[1].rsplit("/", 1)[0]
+        self.fetch(api + "/_idea-review/api/state?doc=STATUS.md&tab=t")
+        self.serve(self.status_root(), "STATUS.md", "--open")
+        time.sleep(1)
+        self.assertEqual(opened_urls(), [info["url"]])

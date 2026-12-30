@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Idea review</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20x='3'%20y='5'%20width='26'%20height='19'%20rx='6'%20fill='%23ff8a7a'/%3E%3Cpath%20d='M9%2021L6%2028l9-5z'%20fill='%23ff8a7a'/%3E%3Ccircle%20cx='12'%20cy='14'%20r='1.8'%20fill='%232b2b2b'/%3E%3Ccircle%20cx='20'%20cy='14'%20r='1.8'%20fill='%232b2b2b'/%3E%3Cpath%20d='M12%2018q4%203%208%200'%20fill='none'%20stroke='%232b2b2b'%20stroke-width='1.5'%20stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20x='3'%20y='5'%20width='26'%20height='19'%20rx='6'%20fill='%238b0000'/%3E%3Cpath%20d='M9%2021L6%2028l9-5z'%20fill='%238b0000'/%3E%3Ccircle%20cx='12'%20cy='14'%20r='1.8'%20fill='%23eeeeee'/%3E%3Ccircle%20cx='20'%20cy='14'%20r='1.8'%20fill='%23eeeeee'/%3E%3Cpath%20d='M12%2018q4%203%208%200'%20fill='none'%20stroke='%23eeeeee'%20stroke-width='1.5'%20stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/_idea-review/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/_idea-review/style.css">
 </head>
@@ -15,32 +15,51 @@
     <span id="session-state" class="badge"></span>
     <span id="claude-status" class="claude-status" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="claude-status-text"></span></span>
     <span id="recycle-status" class="recycle-status" role="status" hidden></span>
+    <span id="key-status" role="status"></span>
   </div>
   <div id="diff-summary" class="summary" aria-live="polite"></div>
   <div class="options">
-    <button id="toc-toggle" type="button" aria-pressed="true" aria-controls="sidebar" title="Show or hide contents (T)">Contents</button>
-    <button id="show-changes" type="button" aria-pressed="false">Show changes</button>
+    <button id="toc-toggle" data-command="toggle-contents" type="button" aria-pressed="true" aria-controls="sidebar" title="Show or hide contents (T)">Contents</button>
+    <button id="show-changes" data-command="show-changes" type="button" aria-pressed="false">Show changes</button>
     <label id="removed-option" hidden><input type="checkbox" id="show-removed" checked> Removed words</label>
-    <button id="agents-toggle" type="button" aria-haspopup="dialog" aria-controls="agents-modal" hidden>Agents (0)</button>
-    <button id="resolved-toggle" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
+    <button id="agents-toggle" data-command="agents" type="button" aria-haspopup="dialog" aria-controls="agents-modal" hidden>Agents (0)</button>
+    <button id="resolved-toggle" data-command="resolved" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
+    <button id="sessions-toggle" data-command="sessions" type="button" aria-expanded="false" aria-controls="sessions-panel" title="Switch to another review page">Sessions</button>
   </div>
   <div class="actions">
-    <button id="send" type="button" class="primary" title="Send all drafts (Ctrl+Shift+Enter)" disabled>Send</button>
-    <button id="commit" type="button" disabled>Commit</button>
-    <button id="recycle" type="button" title="End this Claude Code session and continue it in a fresh one" hidden>Recycle</button>
-    <button id="stop" type="button" class="danger" disabled>Stop</button>
+    <button id="send" data-command="send" type="button" class="primary" title="Send all drafts (Ctrl+Shift+Enter)" disabled>Send</button>
+    <button id="commit" data-command="commit" type="button" disabled>Commit</button>
+    <button id="recycle" data-command="recycle" type="button" title="End this Claude Code session and continue it in a fresh one" hidden>Recycle</button>
+    <button id="stop" data-command="stop" type="button" class="danger" disabled>Stop</button>
   </div>
 </header>
+<nav id="sessions-panel" aria-label="Sessions" hidden>
+  <input id="sessions-filter" class="filter" type="text" placeholder="Filter by name or folder" aria-label="Filter sessions" autocomplete="off" spellcheck="false">
+  <p id="sessions-message" role="status" hidden></p>
+  <ul id="sessions-list"></ul>
+</nav>
 <div id="agents-modal" role="dialog" aria-modal="true" aria-label="Sub-agents" hidden>
   <div id="agents-dialog">
-    <div class="panel-head"><strong>Sub-agents</strong><button id="agents-close" type="button" aria-label="Close">Close</button></div>
+    <div class="panel-head"><strong>Sub-agents</strong><button id="agents-close" data-command="cancel" type="button" aria-label="Close">Close</button></div>
     <div id="agents-list"></div>
   </div>
 </div>
 <div id="thread-viewer" role="dialog" aria-modal="true" aria-label="Thread viewer" hidden>
   <div id="thread-viewer-dialog" tabindex="-1">
-    <div class="panel-head"><strong id="thread-viewer-title">Thread</strong><span id="thread-viewer-count"></span><button id="thread-viewer-close" type="button" aria-label="Close">Close</button></div>
+    <div class="panel-head"><strong id="thread-viewer-title">Thread</strong><span id="thread-viewer-count"></span><button id="thread-viewer-close" data-command="cancel" type="button" aria-label="Close">Close</button></div>
     <div id="thread-viewer-body"></div>
+  </div>
+</div>
+<div id="chooser" role="dialog" aria-modal="true" aria-label="Commands" hidden>
+  <div id="chooser-dialog">
+    <input id="chooser-filter" class="filter" type="text" role="combobox" aria-expanded="true" aria-controls="chooser-list" autocomplete="off" spellcheck="false">
+    <ul id="chooser-list" role="listbox"></ul>
+  </div>
+</div>
+<div id="keys-panel" role="dialog" aria-modal="true" aria-label="Keys" hidden>
+  <div id="keys-dialog" tabindex="-1">
+    <div class="panel-head"><strong>Keys</strong><button id="keys-close" data-command="cancel" type="button" aria-label="Close">Close</button></div>
+    <div id="keys-body"></div>
   </div>
 </div>
 <div id="banner"role="status" aria-live="polite" hidden></div>
@@ -51,7 +70,7 @@
   </aside>
   <section id="doc" aria-label="Document" tabindex="0"></section>
   <div id="threads-resizer" role="separator" aria-orientation="vertical" aria-label="Resize comment threads" aria-controls="threads" tabindex="0"></div>
-  <aside id="threads" aria-label="Comment threads"></aside>
+  <aside id="threads" aria-label="Comment threads" tabindex="-1"></aside>
 </main>
 <aside id="session-panel" aria-label="Claude Code session" hidden>
   <div id="session-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize session drawer" aria-controls="session-panel" tabindex="0"></div>
@@ -61,18 +80,18 @@
     <span id="session-note" class="session-note"></span>
   </div>
   <div id="session-body">
-    <section aria-label="Conversation"><h2>Conversation</h2><div id="session-conversation"></div></section>
+    <section id="session-messages" aria-label="Conversation" tabindex="-1"><h2>Conversation</h2><div id="session-conversation"></div></section>
     <section aria-label="Activity"><h2>Activity</h2><div id="session-activity"></div></section>
   </div>
 </aside>
 <aside id="resolved-panel" aria-label="Resolved threads" hidden>
   <div class="panel-head">
     <strong>Resolved</strong>
-    <button id="resolved-close" type="button" aria-label="Close resolved threads">×</button>
+    <button id="resolved-close" data-command="resolved" type="button" aria-label="Close resolved threads">×</button>
   </div>
-  <div id="resolved-list"></div>
+  <div id="resolved-list" tabindex="-1"></div>
 </aside>
-<button id="comment-button" type="button" title="Comment on selection (Ctrl-O)" class="primary floating" hidden>Comment</button>
+<button id="comment-button" data-command="comment-highlighted" type="button" title="Comment on selection (Ctrl-O)" class="primary floating" hidden>Comment</button>
 <script src="/_idea-review/vendor/markdown-lib.js" data-manual></script>
 <script src="/_idea-review/markdown.js"></script>
 <script src="/_idea-review/segments.js"></script>

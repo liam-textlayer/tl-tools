@@ -1,4 +1,4 @@
-"""Command line entry point: idea-review serve | list | show | reply | new | wait | task | recycle-ready.
+"""Command line entry point: idea-review serve | list | show | reply | new | wait | task | recycle-ready | run-server.
 
 Every command prints one JSON document. Successes go to stdout; failures go to stderr as
 {"ok": false, "error": {...}}. Exit codes: 0 success, 1 failure, 2 usage error, 3 wait timeout.
@@ -10,20 +10,21 @@ import os
 import signal
 import sqlite3
 import sys
+import time
 import webbrowser
 
 from .errors import ReviewError
 from .files import read_review_file, real_root, resolve_review_path
-from .server import (
-    ReviewServer, claudec_present, read_recycle, remember_port, remembered_port, serve_forever, write_recycle,
-)
+from .server import claudec_present, read_recycle, run_server, write_recycle
 from .service import ReviewService, list_threads_in_all_files, wait_in_all_files
+from .shared_server import ensure_server, page_address, register_page, server_health, server_port, state_home
 from .store import TASK_STATES, ReviewStore
 
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
 DEFAULT_WAIT_SECONDS = 60
+SERVER_CHECK_SECONDS = 2
 
 USAGE_HINT = """\
 Agent commands (run from the review root, or pass --root; FILE is relative to the root):
@@ -37,8 +38,8 @@ Agent commands (run from the review root, or pass --root; FILE is relative to th
   idea-review task list --file FILE                                   every task, in order
   idea-review recycle-ready --file FILE                               tell the page the handover is written and the session may end
   idea-review wait [--file FILE] [--after CURSOR] [--timeout SECONDS|none] block until the human sends, commits or stops; every file when --file is omitted
-Every file under the root with a review session is reachable in the browser at its own path (for example /sources/s1.md).
-Press Ctrl-C to stop this server; the review session itself only ends when the human presses Stop.
+Every file under the root is reachable in the browser at its own path after the page id (for example /s/<id>/sources/s1.md).
+Press Ctrl-C to end this command; the shared server keeps running and the review session only ends when the human presses Stop.
 """
 
 
@@ -65,7 +66,7 @@ def _parse_wait_timeout(text):
 
 
 def _build_parser():
-    parser = JsonArgumentParser(prog="idea-review", description="Review Markdown files in a local browser, one server for every file under the root, one database per file.")
+    parser = JsonArgumentParser(prog="idea-review", description="Review Markdown files in a local browser, one shared server for every folder, one database per file.")
     commands = parser.add_subparsers(dest="command", required=True, parser_class=JsonArgumentParser)
 
     def add_command(name, help_text):
@@ -75,10 +76,11 @@ def _build_parser():
 
     serve = add_command("serve", "serve the review browser for FILE")
     serve.add_argument("file")
-    serve.add_argument("--port", type=int, default=0, help="listen port on 127.0.0.1 (default: the port this root used last if free, else a random free port)")
     serve.add_argument("--resume", action="store_true", help="reactivate a stopped session")
     serve.add_argument("--transcript", default=None, help="Claude Code session log (JSONL) to show beside the page")
-    serve.add_argument("--open", action="store_true", dest="open_browser", help="open the URL in a browser")
+    serve.add_argument("--open", action="store_true", dest="open_browser", help="open the URL in a browser when no review tab is open")
+
+    commands.add_parser("run-server", help="run the shared server (serve starts it by itself)")
 
     def add_file_option(sub, required=True):
         sub.add_argument("--file", required=required, help="reviewed file, relative to --root")
@@ -139,22 +141,24 @@ def _raise_interrupt(signal_number, frame):
     raise KeyboardInterrupt()
 
 
-def _bind_server(root, requested_port, service, transcript):
-    """A server on the requested port, or when none was requested on the root's last port if it is free, else a random one."""
-    if requested_port == 0:
-        previous = remembered_port(root)
-        if previous is not None:
-            try:
-                return ReviewServer(previous, service, transcript)
-            except OSError:
-                pass
-    return ReviewServer(requested_port, service, transcript)
+def _keep_server_running(home, port):
+    """Until interrupted, start the shared server again whenever nothing answers on its port."""
+    last_warning = None
+    while True:
+        time.sleep(SERVER_CHECK_SECONDS)
+        try:
+            if server_health(home, port) is None:
+                ensure_server(home, port, replace_outdated=False)
+            last_warning = None
+        except (ReviewError, OSError) as error:
+            if str(error) != last_warning:
+                last_warning = str(error)
+                print("warning: %s" % error, file=sys.stderr, flush=True)
 
 
 def _run_serve(args):
     root = real_root(args.root)
-    if not 0 <= args.port <= 65535:
-        raise ReviewError("bad_port", "Port must be between 0 and 65535")
+    port = server_port()
     relative = resolve_review_path(root, args.file)
     store = ReviewStore(root, relative)
     if os.path.exists(store.path):
@@ -166,27 +170,34 @@ def _run_serve(args):
     else:
         content, sha = read_review_file(root, relative)
     session, created = store.open_session(content, sha, args.resume)
-    server = _bind_server(root, args.port, ReviewService(root, relative), args.transcript)
-    remember_port(root, server.server_address[1])
-    _emit(
-        {
-            "ok": True,
-            "type": "serving",
-            "url": server.url(),
-            "file": relative,
-            "root": root,
-            "session": session["state"],
-            "created": created,
-        }
-    )
-    print("Reviewing %s at %s" % (relative, server.url()), file=sys.stderr)
-    if session["state"] == "stopped":
-        print("This session was stopped; add --resume to accept changes again.", file=sys.stderr)
-    print(USAGE_HINT, file=sys.stderr)
-    if args.open_browser:
-        webbrowser.open(server.url())
-    signal.signal(signal.SIGTERM, _raise_interrupt)
-    serve_forever(server)
+    home = state_home()
+    transcript = os.path.abspath(args.transcript) if args.transcript else None
+    page_id, registration_lock = register_page(home, root, relative, transcript)
+    with registration_lock:
+        report = ensure_server(home, port, replace_outdated=True)
+        url = "http://127.0.0.1:%d%s" % (port, page_address(page_id, relative))
+        signal.signal(signal.SIGTERM, _raise_interrupt)
+        try:
+            _emit(
+                {
+                    "ok": True,
+                    "type": "serving",
+                    "url": url,
+                    "file": relative,
+                    "root": root,
+                    "session": session["state"],
+                    "created": created,
+                }
+            )
+            print("Reviewing %s at %s" % (relative, url), file=sys.stderr)
+            if session["state"] == "stopped":
+                print("This session was stopped; add --resume to accept changes again.", file=sys.stderr)
+            print(USAGE_HINT, file=sys.stderr, flush=True)
+            if args.open_browser and not report["tab_open"]:
+                webbrowser.open(url)
+            _keep_server_running(home, port)
+        except KeyboardInterrupt:
+            print("Ended; the shared server and the review session are unchanged.", file=sys.stderr)
     return 0
 
 
@@ -232,6 +243,9 @@ def _run_recycle_ready(service, args):
 def _run(args):
     if args.command == "serve":
         return _run_serve(args)
+    if args.command == "run-server":
+        run_server(state_home(), server_port())
+        return 0
     if args.command in ("list", "wait") and args.file is None:
         return _run_all_files(args)
     service = ReviewService(args.root, resolve_review_path(args.root, args.file))

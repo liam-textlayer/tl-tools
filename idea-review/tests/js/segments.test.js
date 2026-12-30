@@ -170,11 +170,73 @@ test("claudeStatusLabel maps the recorded state and its age to the header label"
   assert.strictEqual(Segments.claudeStatusLabel(null, now), null);
 });
 
-test("enterKeyAction maps Ctrl+Shift+Enter to send-all and Ctrl+Enter to save-draft", () => {
-  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: true }), "send-all");
-  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: true, shiftKey: false }), "save-draft");
-  assert.strictEqual(Segments.enterKeyAction({ key: "Enter", ctrlKey: false, shiftKey: true }), null);
-  assert.strictEqual(Segments.enterKeyAction({ key: "a", ctrlKey: true, shiftKey: true }), null);
+const press = (key, mods = {}) => Object.assign({ key, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false }, mods);
+
+test("keyStroke names plain, shifted, Control and Option presses", () => {
+  assert.strictEqual(Segments.keyStroke(press("n")), "n");
+  assert.strictEqual(Segments.keyStroke(press("N", { shiftKey: true })), "N");
+  assert.strictEqual(Segments.keyStroke(press("?", { shiftKey: true })), "?");
+  assert.strictEqual(Segments.keyStroke(press("x", { ctrlKey: true })), "C-x");
+  assert.strictEqual(Segments.keyStroke(press("Enter", { ctrlKey: true, shiftKey: true })), "C-S-Enter");
+  assert.strictEqual(Segments.keyStroke(press("L", { ctrlKey: true, shiftKey: true })), "C-S-l");
+});
+
+test("keyStroke matches Option by physical key", () => {
+  assert.strictEqual(Segments.keyStroke(press("\u2248", { altKey: true, code: "KeyX" })), "M-x");
+});
+
+test("keyStroke leaves Cmd combinations, lone modifiers and composition to the browser", () => {
+  assert.strictEqual(Segments.keyStroke(press("c", { metaKey: true })), null);
+  assert.strictEqual(Segments.keyStroke(press("c", { metaKey: true, ctrlKey: true })), null);
+  assert.strictEqual(Segments.keyStroke(press("Control", { ctrlKey: true })), null);
+  assert.strictEqual(Segments.keyStroke(press("a", { isComposing: true })), null);
+});
+
+const bindings = [
+  { id: "next", keys: ["n"] },
+  { id: "send", keys: ["C-c C-c", "C-S-Enter"] },
+  { id: "sessions", keys: ["b", "C-x C-b"] },
+  { id: "cancel", keys: ["C-g", "Escape"] },
+];
+
+test("matchKey follows two-key sequences", () => {
+  assert.deepStrictEqual(Segments.matchKey(bindings, null, "C-c", false), { prefix: "C-c" });
+  assert.deepStrictEqual(Segments.matchKey(bindings, "C-c", "C-c", false), { id: "send" });
+  assert.deepStrictEqual(Segments.matchKey(bindings, "C-x", "C-b", false), { id: "sessions" });
+  assert.strictEqual(Segments.matchKey(bindings, "C-x", "C-c", false), null);
+  assert.strictEqual(Segments.matchKey(bindings, "C-c", "n", false), null);
+});
+
+test("matchKey ignores letters and editing keys while typing", () => {
+  assert.strictEqual(Segments.matchKey(bindings, null, "n", true), null);
+  assert.strictEqual(Segments.matchKey(bindings, null, "b", true), null);
+  assert.strictEqual(Segments.matchKey(bindings, null, "C-s", true), null);
+  assert.deepStrictEqual(Segments.matchKey(bindings, null, "C-x", true), { prefix: "C-x" });
+  assert.deepStrictEqual(Segments.matchKey(bindings, "C-x", "C-b", true), { id: "sessions" });
+  assert.deepStrictEqual(Segments.matchKey(bindings, null, "C-g", true), { id: "cancel" });
+});
+
+test("filterByQuery keeps items holding every word in any case", () => {
+  const rows = [{ name: "Alpha", folder: "~/one" }, { name: "Beta", folder: "~/two" }];
+  const text = (row) => row.name + " " + row.folder;
+  assert.deepStrictEqual(Segments.filterByQuery(rows, "TWO be", text), [rows[1]]);
+  assert.deepStrictEqual(Segments.filterByQuery(rows, "  ", text), rows);
+  assert.deepStrictEqual(Segments.filterByQuery(rows, "alpha two", text), []);
+});
+
+test("stepIndex stops at both ends and starts at the first item", () => {
+  assert.strictEqual(Segments.stepIndex(-1, 1, 3), 0);
+  assert.strictEqual(Segments.stepIndex(2, 1, 3), 2);
+  assert.strictEqual(Segments.stepIndex(0, -1, 3), 0);
+  assert.strictEqual(Segments.stepIndex(-1, 1, 0), -1);
+});
+
+test("findRemembered follows an item that moved and falls back to its old place", () => {
+  assert.strictEqual(Segments.findRemembered(["new", "a", "b"], { signature: "b", index: 1 }), 2);
+  assert.strictEqual(Segments.findRemembered(["x", "y", "x"], { signature: "x", index: 2 }), 2);
+  assert.strictEqual(Segments.findRemembered(["a", "changed"], { signature: "b", index: 1 }), 1);
+  assert.strictEqual(Segments.findRemembered(["a"], { signature: "gone", index: 7 }), 0);
+  assert.strictEqual(Segments.findRemembered([], { signature: "a", index: 0 }), -1);
 });
 
 test("leadingTitle returns the first line's level-1 heading text or null", () => {
@@ -190,4 +252,44 @@ test("displayName prefers the manual name, then the heading, then the file name"
   assert.strictEqual(Segments.displayName(null, "B", "f.md"), "B");
   assert.strictEqual(Segments.displayName(null, null, "f.md"), "f.md");
   assert.strictEqual(Segments.displayName("", "B", "f.md"), "B");
+});
+
+test("orderPages lists live pages before ended ones, latest joined first in each", () => {
+  const pages = [
+    { name: "old live", live: true, joined: 1 },
+    { name: "new ended", live: false, joined: 4 },
+    { name: "new live", live: true, joined: 3 },
+    { name: "old ended", live: false, joined: 2 },
+  ];
+  assert.deepStrictEqual(Segments.orderPages(pages).map((page) => page.name), ["new live", "old live", "new ended", "old ended"]);
+  assert.strictEqual(pages[0].name, "old live");
+});
+
+test("shortenHome replaces only a whole leading home directory", () => {
+  assert.strictEqual(Segments.shortenHome("/Users/a/code", "/Users/a"), "~/code");
+  assert.strictEqual(Segments.shortenHome("/Users/a", "/Users/a"), "~");
+  assert.strictEqual(Segments.shortenHome("/Users/ab/code", "/Users/a"), "/Users/ab/code");
+  assert.strictEqual(Segments.shortenHome("/tmp/x", undefined), "/tmp/x");
+});
+
+test("bannerContent ranks unreachable over stopped over ended and keeps action errors visible", () => {
+  const all = { unreachable: "gone", actionError: "failed", stopped: true, ended: true };
+  assert.deepStrictEqual(Segments.bannerContent(all), { lines: ["gone"], error: true });
+  const stopped = Segments.bannerContent({ ...all, unreachable: null });
+  assert.strictEqual(stopped.lines.length, 2);
+  assert.strictEqual(stopped.lines[0], "failed");
+  assert.match(stopped.lines[1], /^This review is stopped\. Run serve again with --resume/);
+  const ended = Segments.bannerContent({ ended: true });
+  assert.match(ended.lines[0], /^This Claude session has ended\./);
+  assert.strictEqual(ended.error, false);
+  assert.deepStrictEqual(Segments.bannerContent({}), { lines: [], error: false });
+});
+
+test("hasUnsavedText ignores blank text and replies to threads that are gone", () => {
+  assert.strictEqual(Segments.hasUnsavedText({}, []), false);
+  assert.strictEqual(Segments.hasUnsavedText({ new: "  \n", general: "" }, []), false);
+  assert.strictEqual(Segments.hasUnsavedText({ general: "x" }, []), true);
+  assert.strictEqual(Segments.hasUnsavedText({ new: "x" }, []), true);
+  assert.strictEqual(Segments.hasUnsavedText({ "reply:2": "x" }, [2]), true);
+  assert.strictEqual(Segments.hasUnsavedText({ "reply:2": "x" }, [3]), false);
 });

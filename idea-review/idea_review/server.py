@@ -1,39 +1,44 @@
-"""Loopback-only HTTP server for the review browser.
+"""The loopback-only HTTP server that answers the review browser for every registered page.
 
-It serves every Markdown document under the review root as a review page at the document's own
-path, a fixed set of static files and a small JSON API under APP_ROUTE_PREFIX, which no document
-path can use. Every request must carry a loopback
-Host header; every write must come from the page's own origin and be a strictly validated JSON
-body. No CORS headers are ever sent.
+It serves every Markdown document under a registered folder as a review page at
+/s/<page id>/<document path>, with its JSON API and sibling files under the same page id. Static
+files and the server-wide API are under APP_ROUTE_PREFIX, which no document path can use. Every
+request must carry a loopback Host header; every write must come from the page's own origin and be
+a strictly validated JSON body. No CORS headers are ever sent.
 """
 
 import json
 import mimetypes
 import os
 import re
+import signal
 import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import parse_qs, unquote
 
 from .errors import ReviewError
 from .files import STATE_DIRECTORY, read_review_file, real_root, resolve_review_path
-from .service import ReviewService
+from .service import ReviewService, summarise_page
 from .session_cost import SessionCostReader
 from .session_log import SessionLogReader
+from .shared_server import (
+    APP_ROUTE_PREFIX, HEALTH_ROUTE, LOOPBACK_ADDRESS, MAX_BODY_BYTES, PACKAGE_DIRECTORY, SERVER_NAME,
+    is_live, page_address, read_registrations, source_fingerprint,
+)
 from .store import ReviewStore
 
-APP_ROUTE_PREFIX = "/_idea-review"
 DOCUMENT_SUFFIX = ".md"
 CLAUDE_STATE_FILE = "claude-state.json"
 RECYCLE_FILE = "recycle.json"
 CLAUDEC_FILE = "claudec.json"
-PORT_FILE = "port"
 
-WEB_DIRECTORY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-MAX_BODY_BYTES = 256 * 1024
-LOOPBACK_ADDRESS = "127.0.0.1"
+PAGE_PATTERN = re.compile(r"^/s/([0-9a-f]+)(/.*)$")
+# Browsers can slow the timers of a background tab to about once a minute.
+TAB_OPEN_SECONDS = 90
+
+WEB_DIRECTORY = os.path.join(PACKAGE_DIRECTORY, "web")
 
 DOCUMENT_PAGE = ("index.html", "text/html; charset=utf-8")
 
@@ -125,21 +130,15 @@ def claudec_present(root):
     return True
 
 
-def remembered_port(root):
-    """The port the last server for this root listened on, or None."""
-    try:
-        with open(os.path.join(real_root(root), STATE_DIRECTORY, PORT_FILE), encoding="utf-8") as handle:
-            port = int(handle.read().strip())
-    except (OSError, ValueError):
-        return None
-    return port if 0 < port <= 65535 else None
-
-
-def remember_port(root, port):
-    directory = os.path.join(real_root(root), STATE_DIRECTORY)
-    os.makedirs(directory, exist_ok=True)
-    with open(os.path.join(directory, PORT_FILE), "w", encoding="utf-8") as handle:
-        handle.write(str(port))
+def run_server(home, port):
+    """Detach from the calling process and serve until killed."""
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    server = ReviewServer(port, home)
+    print("Server started on port %d as process %d" % (port, os.getpid()), file=sys.stderr, flush=True)
+    server.serve_forever()
 
 
 def _require_fields(body, spec):
@@ -226,7 +225,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as handle:
             self._send(200, handle.read(), content_type)
 
-    def _document_path(self, requested):
+    def _document_path(self, root, requested):
         """Return the root-relative path of the Markdown document named by a URL path or doc parameter.
 
         Raises 404 for names that are not Markdown documents or do not exist, and 403 for paths
@@ -235,23 +234,26 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if "\0" in requested or requested.startswith("/") or not requested.lower().endswith(DOCUMENT_SUFFIX):
             raise ReviewError("not_found", "No such document", 404)
         try:
-            relative = resolve_review_path(self.server.service.root, requested)
+            relative = resolve_review_path(root, requested)
         except ReviewError as error:
             raise ReviewError(error.code, error.message, 403)
-        if not os.path.isfile(os.path.join(real_root(self.server.service.root), relative)):
+        if not os.path.isfile(os.path.join(real_root(root), relative)):
             raise ReviewError("not_found", "No such document: " + requested, 404)
         return relative
 
-    def _document_service(self, query):
+    def _requested_document(self, page_id, query):
+        """The (registration, document path) a request's doc parameter names under a page id."""
         document = parse_qs(query).get("doc", [None])[0]
         if document is None:
             raise ReviewError("bad_request", "The doc parameter is required")
-        return self.server.service_for(self._document_path(document))
+        root = self.server.registration_for(page_id)["root"]
+        relative = self._document_path(root, document)
+        return self.server.registration_for(page_id, relative), relative
 
-    def _send_document_page(self, url_path):
+    def _send_document_page(self, page_id, url_path):
         """Serve the review page for a document, starting its review session on first use."""
-        relative = self._document_path(unquote(url_path[1:]))
-        root = real_root(self.server.service.root)
+        root = self.server.registration_for(page_id)["root"]
+        relative = self._document_path(root, unquote(url_path[1:]))
         store = ReviewStore(root, relative)
         if os.path.exists(store.path):
             store.session()
@@ -266,10 +268,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         self._send(error.http_status, ("%d: %s\n" % (error.http_status, error.message)).encode("utf-8"), "text/plain; charset=utf-8")
 
-    def _send_document_sibling_file(self, relative_path, query):
+    def _send_document_sibling_file(self, page_id, relative_path, query):
         """Serve a file under the folder holding the document named by the doc parameter, for framing in the review page."""
-        root = real_root(self.server.service.root)
-        document = self._document_path(parse_qs(query).get("doc", [""])[0])
+        root = real_root(self.server.registration_for(page_id)["root"])
+        document = self._document_path(root, parse_qs(query).get("doc", [""])[0])
         directory = os.path.realpath(os.path.dirname(os.path.join(root, document)))
         requested = unquote(relative_path)
         if "\0" in requested:
@@ -287,44 +289,73 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with open(full_path, "rb") as handle:
             self._send(200, handle.read(), content_type, headers)
 
-    def _redirect_to_default_document(self):
+    def _redirect_to_default_page(self):
+        address = self.server.default_address()
+        if address is None:
+            self._send(200, b"There are no review pages.\n", "text/plain; charset=utf-8")
+            return
         self.send_response(302)
-        self.send_header("Location", "/" + quote(self.server.service.file))
+        self.send_header("Location", address)
         self.send_header("Content-Length", "0")
         for name, value in SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
 
+    def _send_shared_route(self, path):
+        """Answer the routes that belong to the server rather than to one page."""
+        if path in STATIC_FILES:
+            name, content_type = STATIC_FILES[path]
+            with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
+                self._send(200, handle.read(), content_type)
+        elif path.startswith(KATEX_ROUTE_PREFIX):
+            self._send_vendor_file(KATEX_DIRECTORY, KATEX_CONTENT_TYPES, path[len(KATEX_ROUTE_PREFIX):])
+        elif path.startswith(FONTS_ROUTE_PREFIX):
+            self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
+        elif path == HEALTH_ROUTE:
+            self._send_json(200, self.server.health())
+        elif path == APP_ROUTE_PREFIX + "/api/pages":
+            user_home = os.path.realpath(os.path.expanduser("~"))
+            self._send_json(200, {"ok": True, "user_home": user_home, "pages": self.server.pages()})
+        else:
+            raise ReviewError("not_found", "No such route", 404)
+
+    def _send_page_route(self, page_id, path, query):
+        """Answer the API and sibling file routes of one page."""
+        if path.startswith(FILES_ROUTE_PREFIX):
+            self._send_document_sibling_file(page_id, path[len(FILES_ROUTE_PREFIX):], query)
+        elif path == APP_ROUTE_PREFIX + "/api/session":
+            registration = self.server.registration_for(page_id, parse_qs(query).get("doc", [None])[0])
+            payload = self.server.claude_session(registration).session_payload()
+            self._send_json(200, {**payload, "live": self.server.is_page_live(page_id)})
+        elif path == APP_ROUTE_PREFIX + "/api/state":
+            parameters = parse_qs(query)
+            tab = parameters.get("tab", [None])[0]
+            if tab is not None:
+                self.server.note_tab(tab)
+            registration, document = self._requested_document(page_id, query)
+            service = self.server.service_for(registration["root"], document)
+            self._send_json(200, {"ok": True, **service.browser_state(parameters.get("since", [None])[0])})
+        else:
+            raise ReviewError("not_found", "No such route", 404)
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
         try:
             self._check_origin(is_write=False)
-            if not path.startswith(APP_ROUTE_PREFIX + "/"):
-                if path == "/":
-                    self._redirect_to_default_document()
-                    return
+            page = PAGE_PATTERN.match(path)
+            if path == "/":
+                self._redirect_to_default_page()
+            elif page and page.group(2).startswith(APP_ROUTE_PREFIX + "/"):
+                self._send_page_route(page.group(1), page.group(2), query)
+            elif page:
                 try:
-                    self._send_document_page(path)
+                    self._send_document_page(page.group(1), page.group(2))
                 except ReviewError as error:
                     self._send_error_page(error)
-                return
-            if path in STATIC_FILES:
-                name, content_type = STATIC_FILES[path]
-                with open(os.path.join(WEB_DIRECTORY, name), "rb") as handle:
-                    self._send(200, handle.read(), content_type)
-            elif path.startswith(KATEX_ROUTE_PREFIX):
-                self._send_vendor_file(KATEX_DIRECTORY, KATEX_CONTENT_TYPES, path[len(KATEX_ROUTE_PREFIX):])
-            elif path.startswith(FONTS_ROUTE_PREFIX):
-                self._send_vendor_file(FONTS_DIRECTORY, FONT_CONTENT_TYPES, path[len(FONTS_ROUTE_PREFIX):])
-            elif path.startswith(FILES_ROUTE_PREFIX):
-                self._send_document_sibling_file(path[len(FILES_ROUTE_PREFIX):], query)
-            elif path == APP_ROUTE_PREFIX + "/api/session":
-                self._send_json(200, self.server.session_payload())
-            elif path == APP_ROUTE_PREFIX + "/api/state":
-                since = parse_qs(query).get("since", [None])[0]
-                self._send_json(200, {"ok": True, **self._document_service(query).browser_state(since)})
+            elif path.startswith(APP_ROUTE_PREFIX + "/"):
+                self._send_shared_route(path)
             else:
-                raise ReviewError("not_found", "No such route", 404)
+                self._send_error_page(ReviewError("not_found", "No such page", 404))
         except ReviewError as error:
             self._send_error(error)
 
@@ -332,10 +363,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             self._check_origin(is_write=True)
             path, _, query = self.path.partition("?")
-            if not path.startswith(APP_ROUTE_PREFIX + "/"):
+            page = PAGE_PATTERN.match(path)
+            if not page or not page.group(2).startswith(APP_ROUTE_PREFIX + "/"):
                 raise ReviewError("not_found", "No such route", 404)
+            page_id, route = page.group(1), page.group(2)[len(APP_ROUTE_PREFIX):]
             body = self._read_json_body()
-            result = self._route_write(self._document_service(query), path[len(APP_ROUTE_PREFIX):], body)
+            if route == "/api/tab-closed":
+                self.server.registration_for(page_id)
+                self.server.forget_tab(_require_fields(body, {"tab": str})["tab"])
+                result = {}
+            else:
+                registration, document = self._requested_document(page_id, query)
+                service = self.server.service_for(registration["root"], document)
+                result = self._route_write(registration, service, route, body)
             self._send_json(200, {"ok": True, **result})
         except ReviewError as error:
             self._send_error(error)
@@ -345,7 +385,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _method_not_allowed
 
-    def _route_write(self, service, path, body):
+    def _route_write(self, registration, service, path, body):
         if path == "/api/threads":
             fields = _require_fields(body, {"start": int, "end": int, "quote": str, "body": str})
             return service.human_new_thread(fields["start"], fields["end"], fields["quote"], fields["body"])
@@ -366,10 +406,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return service.stop()
         if path == "/api/recycle":
             _require_fields(body, {})
-            return self.server.request_recycle(service)
+            return self.server.claude_session(registration).request_recycle(service)
         if path == "/api/recycle/cancel":
             _require_fields(body, {})
-            delete_recycle(self.server.service.root)
+            delete_recycle(registration["root"])
             return {}
         if path == "/api/tasks/clear-done":
             _require_fields(body, {})
@@ -393,29 +433,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
         raise ReviewError("not_found", "No such route", 404)
 
 
-class ReviewServer(ThreadingHTTPServer):
-    daemon_threads = True
+class ClaudeSession:
+    """What a review page shows about the Claude Code session that registered it: its state, log, cost and handover."""
 
-    def __init__(self, port, service, transcript_path=None):
-        super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
-        self.service = service
+    def __init__(self, root, transcript_path):
+        self.root = root
         self._session_log = SessionLogReader(transcript_path) if transcript_path else None
         self._session_cost = SessionCostReader(transcript_path) if transcript_path else None
         self._session_id = os.path.splitext(os.path.basename(transcript_path))[0] if transcript_path else None
-        self._document_services = {service.file: service}
-        self._document_services_lock = threading.Lock()
-
-    def service_for(self, file):
-        """The review service of file, a path relative to the root."""
-        with self._document_services_lock:
-            if file not in self._document_services:
-                self._document_services[file] = ReviewService(self.service.root, file)
-            return self._document_services[file]
 
     def claude_state(self):
         """The {"state", "at"} object in the root's claude-state.json, or None when it is missing or unreadable."""
         try:
-            with open(os.path.join(real_root(self.service.root), CLAUDE_STATE_FILE), encoding="utf-8") as handle:
+            with open(os.path.join(real_root(self.root), CLAUDE_STATE_FILE), encoding="utf-8") as handle:
                 recorded = json.load(handle)
             if recorded["state"] in ("working", "idle") and isinstance(recorded["at"], (int, float)):
                 return {"state": recorded["state"], "at": recorded["at"]}
@@ -425,22 +455,21 @@ class ReviewServer(ThreadingHTTPServer):
 
     def request_recycle(self, service):
         """Ask the agent to hand over this Claude Code session: write recycle.json and record a recycle event."""
-        root = self.service.root
         if self._session_id is None:
-            raise ReviewError("no_transcript", "Recycling needs the server to be started with --transcript", 409)
-        current = read_recycle(root)
+            raise ReviewError("no_transcript", "Recycling needs serve to be run with --transcript", 409)
+        current = read_recycle(self.root)
         if current is not None and current["state"] == "ready":
             raise ReviewError("already_ready", "The handover is already done", 409)
-        write_recycle(root, "requested", self._session_id)
+        write_recycle(self.root, "requested", self._session_id)
         try:
             return service.request_recycle(self._session_id)
         except ReviewError:
-            delete_recycle(root)
+            delete_recycle(self.root)
             raise
 
     def recycle_state(self):
-        """"requested" or "ready" for a recycle of the session shown by this server, else None."""
-        recorded = read_recycle(self.service.root)
+        """"requested" or "ready" for a recycle of this session, else None."""
+        recorded = read_recycle(self.root)
         if recorded is None or recorded["session_id"] != self._session_id:
             return None
         return recorded["state"]
@@ -448,19 +477,109 @@ class ReviewServer(ThreadingHTTPServer):
     def session_payload(self):
         """Whether Claude is working or idle, the recycle state, plus the Claude Code session shown beside the page when one was given to serve."""
         claude_state = self.claude_state()
-        recycle = {"recycle": self.recycle_state(), "claudec": claudec_present(self.service.root)}
+        recycle = {"recycle": self.recycle_state(), "claudec": claudec_present(self.root)}
         if self._session_log is None:
             return {"ok": True, "enabled": False, "claudeState": claude_state, **recycle}
         return {"ok": True, "enabled": True, "sessionId": self._session_id, "claudeState": claude_state, **recycle, "cost": self._session_cost.read(), "contextTokens": self._session_cost.read_context_tokens(), **self._session_log.read()}
 
-    def url(self):
-        return "http://%s:%d/" % (LOOPBACK_ADDRESS, self.server_address[1])
 
+class ReviewServer(ThreadingHTTPServer):
+    """The HTTP server for every page registered in one state folder."""
 
-def serve_forever(server):
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("Server stopped; the review session is unchanged.", file=sys.stderr)
-    finally:
-        server.server_close()
+    daemon_threads = True
+
+    def __init__(self, port, home):
+        super().__init__((LOOPBACK_ADDRESS, port), ReviewHandler)
+        self.home = home
+        self._fingerprint = source_fingerprint()
+        self._cache_lock = threading.Lock()
+        self._services = {}
+        self._claude_sessions = {}
+        self._tabs = {}
+
+    def registration_for(self, page_id, file=None):
+        """The registration that speaks for a page: file's own if live, else the latest live one under the page id,
+        else file's own, else the latest."""
+        registrations = read_registrations(self.home, page_id)
+        if not registrations:
+            raise ReviewError("not_found", "No such review page", 404)
+        if not os.path.isdir(registrations[-1]["root"]):
+            raise ReviewError("not_found", "The folder of this review page no longer exists", 404)
+        own = next((registration for registration in registrations if registration["file"] == file), None)
+        if own is not None and is_live(own):
+            return own
+        live = [registration for registration in registrations if is_live(registration)]
+        if live:
+            return live[-1]
+        return own or registrations[-1]
+
+    def is_page_live(self, page_id):
+        """Whether any registration under the page id is live: one process handles every document in its folder."""
+        return any(is_live(registration) for registration in read_registrations(self.home, page_id))
+
+    def service_for(self, root, file):
+        """The review service of file, a path relative to root."""
+        with self._cache_lock:
+            if (root, file) not in self._services:
+                self._services[root, file] = ReviewService(root, file)
+            return self._services[root, file]
+
+    def claude_session(self, registration):
+        """The ClaudeSession of a registration, kept so that its log is not re-read from the start."""
+        key = (registration["root"], registration["transcript"])
+        with self._cache_lock:
+            if key not in self._claude_sessions:
+                self._claude_sessions[key] = ClaudeSession(*key)
+            return self._claude_sessions[key]
+
+    def default_address(self):
+        """The address of the latest joined live page, else of the latest joined page, else None."""
+        registrations = [r for r in read_registrations(self.home) if os.path.isdir(r["root"])]
+        live = [registration for registration in registrations if is_live(registration)]
+        if not registrations:
+            return None
+        latest = (live or registrations)[-1]
+        return page_address(latest["id"], latest["file"])
+
+    def pages(self):
+        """Every registered page, latest join first."""
+        pages = []
+        for registration in reversed(read_registrations(self.home)):
+            name, needs_input = summarise_page(registration["root"], registration["file"])
+            pages.append(
+                {
+                    "id": registration["id"],
+                    "file": registration["file"],
+                    "address": page_address(registration["id"], registration["file"]),
+                    "name": name,
+                    "folder": registration["root"],
+                    "live": self.is_page_live(registration["id"]),
+                    "needs_input": needs_input,
+                    "joined": registration["joined"],
+                }
+            )
+        return pages
+
+    def note_tab(self, tab):
+        with self._cache_lock:
+            self._tabs[tab] = time.monotonic()
+
+    def forget_tab(self, tab):
+        with self._cache_lock:
+            self._tabs.pop(tab, None)
+
+    def has_open_tab(self):
+        oldest = time.monotonic() - TAB_OPEN_SECONDS
+        with self._cache_lock:
+            self._tabs = {tab: seen for tab, seen in self._tabs.items() if seen > oldest}
+            return bool(self._tabs)
+
+    def health(self):
+        return {
+            "ok": True,
+            "server": SERVER_NAME,
+            "pid": os.getpid(),
+            "fingerprint": self._fingerprint,
+            "home": self.home,
+            "tab_open": self.has_open_tab(),
+        }

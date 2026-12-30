@@ -27,6 +27,8 @@ TASK_STATES = ("open", "done", "needs_input")
 # A thread about the document as a whole stores an empty quote and line 0; a real quote is never empty.
 GENERAL_QUOTE = ""
 GENERAL_LINE = 0
+# How the body of a message that only reports a dismissed item starts.
+DISMISSAL_PREFIX = "Dismissed: "
 
 TASKS_TABLE = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -461,6 +463,28 @@ class ReviewStore:
         with self._write() as connection:
             self._require_thread(connection, thread_id, visible_to_agent=author == "agent")
             return self._insert_message(connection, thread_id, author, body)
+
+    def add_agent_reply(self, thread_id, body):
+        """Add the agent's reply, resolving a thread that only reports a dismissal; returns (message id, whether it resolved)."""
+        validate_message(body)
+        with self._write() as connection:
+            self._require_thread(connection, thread_id, visible_to_agent=True)
+            message_id = self._insert_message(connection, thread_id, "agent", body)
+            resolved = self._is_open_dismissal(connection, thread_id)
+            if resolved:
+                connection.execute("UPDATE threads SET status = 'resolved' WHERE id = ?", (thread_id,))
+            return message_id, resolved
+
+    @staticmethod
+    def _is_open_dismissal(connection, thread_id):
+        """Whether the thread is open, general, started by the human, and a dismissal is all the human wrote, drafts included."""
+        thread = connection.execute("SELECT quote, created_by, status FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        if (thread["quote"], thread["created_by"], thread["status"]) != (GENERAL_QUOTE, "human", "open"):
+            return False
+        written = connection.execute(
+            "SELECT body FROM messages WHERE thread_id = ? AND author = 'human'", (thread_id,)
+        ).fetchall()
+        return len(written) == 1 and written[0]["body"].startswith(DISMISSAL_PREFIX)
 
     @staticmethod
     def _require_thread(connection, thread_id, visible_to_agent):

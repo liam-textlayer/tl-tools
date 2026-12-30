@@ -5,19 +5,55 @@ The tool never writes the reviewed file.
 
 ## Start
 
-    ./idea-review serve docs/plan.md [--root DIR] [--port N] [--resume] [--open] [--transcript LOG.jsonl]
+    ./idea-review serve docs/plan.md [--root DIR] [--resume] [--open] [--transcript LOG.jsonl]
 
-The server listens on `127.0.0.1` only (no authentication) and prints its URL. State lives in
+`serve` prints one JSON line with the page's full address
+(`http://127.0.0.1:8737/s/<id>/docs/plan.md`) and then runs until interrupted or terminated. State lives in
 `<root>/.idea-review/<file>.db` (SQLite), one database per file, with the file's folders kept
 (`docs/plan.md` is stored in `.idea-review/docs/plan.md.db`); each file's data is fully separate.
-Stopping the server keeps the session, and `--resume` reactivates a session the human stopped.
+Ending `serve` keeps the session, and `--resume` reactivates a session the human stopped. `--open` opens a
+browser tab only when no review tab is open; a tab counts as open until it is closed, or for 90 seconds
+after it last asked the server for updates.
 
-One server serves every `.md` file under the root. Each is a full review page at its path relative to
-the root (`/docs/plan.md`, `/sources/s1.md`), so a relative link from one document to another
-resolves to the other's review page, and `/` redirects to the file given to `serve`. A file's
-session (and its database) is created the first time its page is opened. Paths that leave the
-root, point into `.idea-review/`, are not `.md` files or do not exist get a 403 or 404 page. The
-app's own assets and API live under `/_idea-review/`, so documents cannot be served from that folder.
+### The shared server
+
+Every `serve` command joins one background server, which listens on `127.0.0.1` only (no
+authentication). The first command starts it, ending a command does not stop it, and while a command
+runs it checks about every 2 seconds that the server answers and starts it again if it does not. A
+`serve` whose Python source differs from the running server's stops that server and starts its own.
+Starting fails with `port_in_use` when something else holds the port.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `IDEA_REVIEW_HOME` | `~/.idea-review` | State folder: `registrations/`, `server.log` and lock files; created readable only by you |
+| `IDEA_REVIEW_PORT` | `8737` | Port of the shared server |
+
+To stop the server, end every `serve` command and then kill the process whose number
+`http://127.0.0.1:8737/_idea-review/api/health` reports.
+
+Each `serve` writes a registration (page id, root, file, transcript, time joined) to the state folder and
+holds a lock on it while it runs. One session handles every document in its folder, so a page is *live* while
+any `serve` for its folder runs. A page takes its transcript from its own `serve` while that runs, else from the
+latest running one in the folder, else from its own last one. Registrations are kept after the
+command ends, so its page stays reachable. The page id is derived from the root folder's real path, so a
+folder always has the same address. `GET /_idea-review/api/pages` lists every registered page with `id`,
+`file`, `address`, `name`, `folder`, `live`, `needs_input` (a task is waiting on you) and `joined`.
+
+One server serves every `.md` file under each registered root. Each is a full review page at
+`/s/<id>/<path relative to the root>`, so a relative link from one document to another
+resolves to the other's review page. `/` redirects to the page of the most recently joined `serve` that is
+still running, else to the most recently joined page.
+
+The **Sessions** button in a page's top bar lists every registered page, live ones first, with its folder,
+whether it is live or ended and whether it needs your input; choosing one opens it in the same tab. Arrow
+keys move through the list and Esc closes it. Leaving a page with typed, unsaved text asks first. When a
+page is ended, a banner says so; you can still comment, and the banner goes away when a `serve` for its
+folder joins again.
+
+A file's session (and its database) is created the first time its page is opened.
+Paths that leave the root, point into `.idea-review/`, are not `.md` files or do not exist get a 403 or
+404 page, as does an unknown id. The app's own assets live under `/_idea-review/` and each page's API under
+`/s/<id>/_idea-review/`, so documents cannot be served from a folder of that name.
 
 A root-wide `<root>/.idea-review/threads.db` from an earlier version is renamed to the database of
 the file it belongs to the first time that file is opened. It is moved only if no other process has it
@@ -38,13 +74,15 @@ The document is shown as readable Markdown with the discussion beside it. Text b
 press **Comment**, and write a draft; the comment is anchored to the exact text of the file
 (including emoji and other non-ASCII text), even when the selection crosses formatting. Drafts,
 including replies, are private until **Send**; Ctrl+Enter saves the draft being typed and
-Ctrl+Shift+Enter saves it and then sends all drafts. Threads can be resolved and reopened. Clicking a
-highlight or a thread's quote jumps between the two. The message box at the top of the discussion
+Ctrl+Shift+Enter saves it and then sends all drafts. Threads can be resolved and reopened. The agent cannot resolve a
+thread, except that replying to a general thread in which you only dismissed a status page item
+resolves it (`reply` then prints `"resolved": true`). Clicking an
+underlined passage or a thread's quote jumps between the two. The message box at the top of the discussion
 panel starts a general thread that is not tied to any passage; it works like any other thread. A thread whose
 quote is no longer in the file is listed under **No longer on the page** and can still be replied to and
 resolved. **Show changes** switches the document to its
 Markdown source with live word changes against the latest accepted version (added words
-highlighted, removed words struck through) and thread line numbers; selecting and commenting work
+in green, removed words in yellow and struck through) and thread line numbers; selecting and commenting work
 there too. **Commit** accepts the file as it is now as a new version (the initial file is the
 baseline). **Stop** ends the review and releases anyone waiting.
 
@@ -100,7 +138,7 @@ clears every done task. Databases from before tasks existed gain the task table 
 ## Line anchors
 
 A review page opened with `#L<n>` or `#L<a>-L<b>` (1-based, inclusive source lines, e.g.
-`/sources/s1.md#L40-L47`) scrolls to the rendered text of those lines and highlights it, in a colour
+`/s/<id>/sources/s1.md#L40-L47`) scrolls to the rendered text of those lines and highlights it, in a colour
 separate from comment highlights. The highlight follows later changes to the fragment and goes away
 when it is cleared; a fragment that is malformed or beyond the end of the file does nothing.
 
@@ -117,7 +155,7 @@ when it is cleared; a fragment that is malformed or beyond the end of the file d
   HTML is shown as plain text and never interpreted, with one exception: a block consisting of a
   single `<iframe src="path/to/page.html" height="400"></iframe>` with a relative `src` is shown
   as a live sandboxed frame (scripts allowed, `height` in pixels, default 600; other attributes
-  are ignored). The page is served from `/files/` and must sit in the reviewed document's folder
+  are ignored). The page is served from the page id's `/_idea-review/files/` and must sit in the reviewed document's folder
   or below; anything outside that folder is refused.
 - The browser polls about once a second.
 
@@ -185,7 +223,8 @@ tool calls and results, system and meta entries, injected skill text and side-th
 name and its main argument, cut to 160 characters) and Claude's reasoning text where the log has it (cut to
 400 characters). Only the last 4 MiB of the log is read. Lines that do not parse are skipped, and a log that
 cannot be read gives empty lists and a note in the panel header. The panel is fed by the read-only route
-`GET /_idea-review/api/session`, which answers `{"enabled": false}` without `--transcript`.
+`GET /s/<id>/_idea-review/api/session`, which answers `{"enabled": false}` without `--transcript`. A `serve` that
+joins the same file again replaces the transcript.
 
 ### Recycling a long session
 
@@ -194,7 +233,7 @@ confirmation) writes `<root>/recycle.json` (`{"state": "requested", "session_id"
 the transcript's file name without `.jsonl`) and records a `recycle` event, which `idea-review wait` returns.
 The skill then brings the page and tasks up to date, writes a handover note at the top of `Right now`, answers
 pending comments and runs `idea-review recycle-ready --file STATUS.md`, which sets the state to `ready`. **Cancel**
-beside "Handing over…" removes the request (`POST /_idea-review/api/recycle/cancel`).
+beside "Handing over…" removes the request (`POST /s/<id>/_idea-review/api/recycle/cancel`).
 
 `claudec` (linked into `~/bin` by `./install`) is `claudes` with this built in: run it instead of `claudes`, with
 the same arguments. While it runs it records its pid in `<cwd>/.status-page/claudec.json`. When `recycle.json` turns
@@ -204,15 +243,13 @@ to invoke `status-page`, which reuses the existing page. It repeats this for eve
 other way, `claudec` exits with its exit code. If `claudes-from` fails to start it prints the command and exits
 non-zero.
 
-`serve` remembers its port in `<root>/.idea-review/port` and, without `--port`, listens on it again when it is
-free, so the open browser tab reconnects by itself to the continuing session's server. The page shows
-"Waiting for the new session…" meanwhile.
+The page's address does not change, so the open browser tab carries on into the continuing session.
 
 Without `claudec` (the session route reports `claudec: false` when `claudec.json` is missing or names a dead
-process), the server stays up after `ready` and the page shows `claudes-from SESSION_ID` with a **Copy** button:
+process), the `serve` command keeps running after `ready` and the page shows `claudes-from SESSION_ID` with a **Copy** button:
 quit Claude and paste it into a terminal in the same folder.
 
-`GET /_idea-review/api/session` reports `recycle` (`null`, `"requested"` or `"ready"`, only for a request made for
+`GET /s/<id>/_idea-review/api/session` reports `recycle` (`null`, `"requested"` or `"ready"`, only for a request made for
 the session it shows) and `claudec`.
 
 ## Tests

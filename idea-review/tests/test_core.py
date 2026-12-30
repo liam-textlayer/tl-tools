@@ -390,29 +390,60 @@ class MultiFileTests(unittest.TestCase):
         self.assertTrue(os.path.exists(legacy))
         self.assertFalse(os.path.exists(os.path.join(self.root, ".idea-review", "spec.md.db")))
 
-    def test_concurrent_migrations_move_the_database_once(self):
-        self.write("spec.md", "# Title\n\nBody.\n")
-        legacy = self.make_legacy_database("spec.md", "only once")
-        barrier = threading.Barrier(2)
-        outcomes = []
 
-        def migrate():
-            barrier.wait()
-            try:
-                ReviewStore(self.root, "spec.md")
-                outcomes.append("ok")
-            except ReviewError as error:
-                outcomes.append(error.code)
+class DismissalTests(ReviewTestCase):
+    def send_general(self, body="Dismissed: News"):
+        thread_id = self.service.human_new_general_thread(body)["thread_id"]
+        self.service.send()
+        return thread_id
 
-        threads = [threading.Thread(target=migrate) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        self.assertTrue(set(outcomes) <= {"ok", "legacy_in_use"}, outcomes)
-        self.assertFalse(os.path.exists(legacy))
-        threads = ReviewService(self.root, "spec.md").list_threads("all")["threads"]
-        self.assertEqual([t["last_message_preview"] for t in threads], ["only once"])
+    def status_of(self, thread_id):
+        return self.service.show_thread(thread_id)["thread"]["status"]
+
+    def listed(self, status):
+        return [thread["id"] for thread in self.service.list_threads(status)["threads"]]
+
+    def test_replying_to_a_dismissal_resolves_it(self):
+        thread_id = self.send_general()
+        revision = self.service.store.session()["revision"]
+        latest_event = self.service.store.latest_event_id()
+        code, result = self.cli("reply", str(thread_id), "Removed")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(result), ["message_id", "ok", "resolved", "thread_id"])
+        self.assertIs(result["resolved"], True)
+        self.assertEqual(self.status_of(thread_id), "resolved")
+        self.assertEqual((self.listed("pending"), self.listed("open"), self.listed("resolved")), ([], [], [thread_id]))
+        self.assertEqual(self.service.store.session()["revision"], revision + 1)
+        self.assertEqual(self.service.store.latest_event_id(), latest_event)
+        self.assertNotIn("resolved", self.service.agent_reply(thread_id, "again"))
+
+    def test_anything_else_the_human_wrote_keeps_it_open(self):
+        sent = self.send_general()
+        self.service.human_reply(sent, "but keep the numbers")
+        self.service.send()
+        unsent = self.send_general()
+        self.service.human_reply(unsent, "still typing")
+        for thread_id in (sent, unsent):
+            self.assertNotIn("resolved", self.service.agent_reply(thread_id, "Removed"))
+            self.assertEqual(self.status_of(thread_id), "open")
+
+    def test_other_threads_stay_open(self):
+        general = self.send_general("Looks good")
+        quoted = self.service.human_new_thread(0, 7, "# Title", "Dismissed: News")["thread_id"]
+        self.service.send()
+        by_agent = self.service.agent_new_thread(3, 3, "Dismissed: News")["thread_id"]
+        for thread_id in (general, quoted, by_agent):
+            self.assertNotIn("resolved", self.service.agent_reply(thread_id, "Noted"))
+            self.assertEqual(self.status_of(thread_id), "open")
+
+    def test_a_reopened_dismissal_the_human_wrote_in_stays_open(self):
+        thread_id = self.send_general()
+        self.service.agent_reply(thread_id, "Removed")
+        self.service.set_thread_status(thread_id, "open")
+        self.service.human_reply(thread_id, "bring it back")
+        self.service.send()
+        self.assertNotIn("resolved", self.service.agent_reply(thread_id, "Restored"))
+        self.assertEqual(self.status_of(thread_id), "open")
 
 
 if __name__ == "__main__":

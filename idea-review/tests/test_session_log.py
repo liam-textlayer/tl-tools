@@ -4,11 +4,9 @@ import http.client
 import json
 import os
 import tempfile
-import threading
 import time
 import unittest
 
-from idea_review.server import ReviewServer
 from idea_review.session_log import SessionLogReader, read_session_log, tool_summary
 from .support import ReviewTestCase
 
@@ -136,9 +134,13 @@ class SubagentTests(unittest.TestCase):
 
 
 class SessionRouteTests(ReviewTestCase):
+    @staticmethod
+    def payload_of(server):
+        return server.claude_session(server.registration_for(server.page_id)).session_payload()
+
     def fetch_session(self, server):
         connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
-        connection.request("GET", "/_idea-review/api/session", headers={"Host": "127.0.0.1:%d" % server.server_address[1]})
+        connection.request("GET", "/s/%s/_idea-review/api/session" % server.page_id, headers={"Host": "127.0.0.1:%d" % server.server_address[1]})
         response = connection.getresponse()
         payload = json.loads(response.read())
         connection.close()
@@ -148,10 +150,7 @@ class SessionRouteTests(ReviewTestCase):
         log_path = os.path.join(self.root, "session.jsonl")
         with open(log_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(SYNTHETIC_LOG_LINES))
-        server = ReviewServer(0, self.service, log_path)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
+        server = self.start_server(log_path)
         status, payload = self.fetch_session(server)
         self.assertEqual(status, 200)
         self.assertTrue(payload["enabled"])
@@ -160,19 +159,18 @@ class SessionRouteTests(ReviewTestCase):
         self.assertEqual(payload["sessionId"], "session")
 
     def test_session_id_is_the_transcript_file_name_without_extension(self):
-        server = ReviewServer(0, self.service, "/x/abc-123.jsonl")
-        self.addCleanup(server.server_close)
-        self.assertEqual(server.session_payload()["sessionId"], "abc-123")
+        server = self.start_server("/x/abc-123.jsonl")
+        self.assertEqual(self.payload_of(server)["sessionId"], "abc-123")
 
     def test_no_session_id_without_a_transcript(self):
         server = self.start_server()
-        self.assertNotIn("sessionId", server.session_payload())
+        self.assertNotIn("sessionId", self.payload_of(server))
 
     def test_route_reports_disabled_without_a_transcript(self):
         server = self.start_server()
         status, payload = self.fetch_session(server)
         self.assertEqual(status, 200)
-        self.assertEqual(payload, {"ok": True, "enabled": False, "claudeState": None, "recycle": None, "claudec": False})
+        self.assertEqual(payload, {"ok": True, "enabled": False, "claudeState": None, "recycle": None, "claudec": False, "live": True})
 
     def write_claude_state(self, text):
         with open(os.path.join(self.root, "claude-state.json"), "w", encoding="utf-8") as handle:
@@ -189,10 +187,7 @@ class SessionRouteTests(ReviewTestCase):
         log_path = os.path.join(self.root, "session.jsonl")
         with open(log_path, "w", encoding="utf-8") as handle:
             handle.write("\n".join(SYNTHETIC_LOG_LINES))
-        server = ReviewServer(0, self.service, log_path)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
+        server = self.start_server(log_path)
         status, payload = self.fetch_session(server)
         self.assertEqual(status, 200)
         self.assertTrue(payload["enabled"])

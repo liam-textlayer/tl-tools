@@ -7,6 +7,7 @@
   var POLL_MILLISECONDS = 1200;
   var SESSION_POLL_MILLISECONDS = 3000;
   var QUOTE_PREVIEW_CHARS = 240;
+  var PICKER_POLL_MILLISECONDS = 3000;
 
   var state = {
     data: null,
@@ -22,6 +23,10 @@
     focusedThread: null,
     plainCodeBlocks: {},
     viewer: { open: false, threadId: null, index: 0 },
+    area: "page",
+    marker: { page: null, threads: null, session: null },
+    selectionAnchor: null,
+    commentFromMarks: false,
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -53,17 +58,33 @@
     return node;
   }
 
-  function showBanner(message, isError) {
+  var bannerConditions = { unreachable: null, actionError: null, stopped: false, ended: false };
+  var bannerShown = "";
+
+  function updateBanner(changes) {
+    Object.assign(bannerConditions, changes);
+    var content = Segments.bannerContent(bannerConditions);
+    var signature = JSON.stringify(content);
+    // Rewritten only on a change, so a screen reader does not announce it again on every poll.
+    if (signature === bannerShown) {
+      return;
+    }
+    bannerShown = signature;
     var banner = $("banner");
-    banner.hidden = !message;
-    banner.textContent = message || "";
-    banner.className = isError ? "error" : "";
+    banner.hidden = !content.lines.length;
+    banner.replaceChildren.apply(banner, content.lines.map(function (line) { return el("div", { text: line }); }));
+    banner.className = content.error ? "error" : "";
   }
 
   /* ---- server calls ------------------------------------------------------------ */
 
-  var APP_ROUTE_PREFIX = "/_idea-review";
-  var DOCUMENT_QUERY = "doc=" + encodeURIComponent(decodeURIComponent(location.pathname.slice(1)));
+  var PAGE_ADDRESS = /^\/s\/([^/]+)\/(.*)$/.exec(location.pathname);
+  var PAGE_ID = PAGE_ADDRESS[1];
+  var DOCUMENT_PATH = decodeURIComponent(PAGE_ADDRESS[2]);
+  var PAGE_PREFIX = "/s/" + PAGE_ID;
+  var APP_ROUTE_PREFIX = PAGE_PREFIX + "/_idea-review";
+  var DOCUMENT_QUERY = "doc=" + encodeURIComponent(DOCUMENT_PATH);
+  var TAB_ID = Math.random().toString(36).slice(2) + Date.now().toString(36);
 
   function post(path, body) {
     return fetch(APP_ROUTE_PREFIX + path + "?" + DOCUMENT_QUERY, {
@@ -83,29 +104,28 @@
   function act(path, body, after) {
     return post(path, body)
       .then(function (payload) {
-        showBanner("");
+        updateBanner({ actionError: null });
         if (after) {
           after(payload);
         }
         return refresh(true);
       })
       .catch(function (error) {
-        showBanner(error.message, true);
+        updateBanner({ actionError: error.message });
         return refresh(true);
       });
   }
 
   function refresh(force) {
     var since = force || !state.token ? "" : "&since=" + encodeURIComponent(state.token);
-    return fetch(APP_ROUTE_PREFIX + "/api/state?" + DOCUMENT_QUERY + since)
+    return fetch(APP_ROUTE_PREFIX + "/api/state?" + DOCUMENT_QUERY + "&tab=" + TAB_ID + since)
       .then(function (response) { return response.json(); })
       .then(function (payload) {
         if (!payload.ok) {
           throw new Error(payload.error.message);
         }
-        if (state.data && state.data.connectionLost) {
-          showBanner("");
-          state.data.connectionLost = false;
+        if (bannerConditions.unreachable) {
+          updateBanner({ unreachable: null, actionError: null });
           state.token = null;
           return;
         }
@@ -120,16 +140,29 @@
         }
       })
       .catch(function (error) {
-        showBanner("Cannot reach the review server: " + error.message, true);
-        if (state.data) {
-          state.data.connectionLost = true;
-        }
+        updateBanner({ unreachable: "Cannot reach the review server: " + error.message });
       });
   }
 
   function poll() {
     refresh(false).then(function () { setTimeout(poll, POLL_MILLISECONDS); });
   }
+
+  window.addEventListener("pagehide", function () {
+    fetch(APP_ROUTE_PREFIX + "/api/tab-closed", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tab: TAB_ID }),
+      keepalive: true,
+    }).catch(function () {});
+  });
+
+  /* A page brought back from the back/forward cache reports itself open again at once. */
+  window.addEventListener("pageshow", function (event) {
+    if (event.persisted) {
+      refresh(false);
+    }
+  });
 
   /* ---- offsets between the page and the file ----------------------------------- */
 
@@ -346,7 +379,7 @@
       }
       var tag = { code: "code", em: "em", strong: "strong", del: "del", footnoteRef: "sup", link: "span" }[node.type];
       var props = node.type === "link" ? { class: node.image ? "link image" : "link", title: node.href } : {};
-      var target = node.type === "link" && !node.image ? Markdown.linkAttributes(node.href, location.href) : null;
+      var target = node.type === "link" && !node.image ? Markdown.linkAttributes(underPage(node.href), location.href) : null;
       if (target) {
         tag = "a";
         props = { class: "link", href: target.href, target: target.target, rel: target.rel, title: node.href, draggable: "false" };
@@ -355,6 +388,11 @@
       appendInline(wrapper, node.children, context);
       parent.append(wrapper);
     });
+  }
+
+  /* A link starting at the root of the reviewed folder stays under this page's address. */
+  function underPage(href) {
+    return /^\/(?!\/)/.test(href || "") ? PAGE_PREFIX + href : href;
   }
 
   function appendTableRow(parent, cells, align, cellTag, context) {
@@ -474,15 +512,18 @@
     colored.innerHTML = block.highlightedHtml;
     colored.hidden = showPlain;
     plain.hidden = !showPlain;
-    var toggle = el("button", { class: "code-toggle", type: "button", text: showPlain ? "Done" : "Comment" });
-    toggle.addEventListener("click", function () {
-      var nowPlain = !colored.hidden;
-      state.plainCodeBlocks[key] = nowPlain;
-      colored.hidden = nowPlain;
-      plain.hidden = !nowPlain;
-      toggle.textContent = nowPlain ? "Done" : "Comment";
-    });
-    parent.append(el("div", { class: "code-block" }, colored, plain, toggle));
+    var toggle = el("button", { class: "code-toggle", type: "button", "data-command": "code-mode", text: showPlain ? "Done" : "Comment" });
+    parent.append(el("div", { class: "code-block", "data-key-line": String(key) }, colored, plain, toggle));
+  }
+
+  /* Switches a code block between its coloured view and the view that takes comments. */
+  function toggleCodeBlock(block) {
+    var colored = block.querySelector(".code-colored");
+    var nowPlain = !colored.hidden;
+    state.plainCodeBlocks[block.dataset.keyLine] = nowPlain;
+    colored.hidden = nowPlain;
+    block.querySelector(".code-plain").hidden = !nowPlain;
+    block.querySelector(".code-toggle").textContent = nowPlain ? "Done" : "Comment";
   }
 
   var STATUS_PAGE_FILE = "STATUS.md";
@@ -493,7 +534,7 @@
   var STATUS_COLLAPSED_KEY_PREFIX = "idea-review.statusBoxCollapsed:";
 
   function statusBoxStorageKey(heading) {
-    return STATUS_COLLAPSED_KEY_PREFIX + decodeURIComponent(location.pathname.slice(1)) + ":" + heading;
+    return STATUS_COLLAPSED_KEY_PREFIX + PAGE_ID + ":" + DOCUMENT_PATH + ":" + heading;
   }
 
   function loadStatusBoxCollapsed(heading) {
@@ -516,28 +557,33 @@
     }
   }
 
-  /* Adds the chevron button that collapses a box down to its heading row. The collapsed state is
-     remembered per page file and heading text, so it survives every re-render of the document. */
+  /* Shows a box whole or collapsed to its heading row, and labels its chevron to match. */
+  function showStatusBox(section, collapsed) {
+    var toggle = section.querySelector(".status-box-toggle");
+    section.classList.toggle("collapsed", collapsed);
+    toggle.textContent = collapsed ? "\u25B8" : "\u25BE";
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.setAttribute("aria-label", (collapsed ? "Expand section: " : "Collapse section: ") + section.dataset.heading);
+  }
+
+  /* Adds the chevron button that collapses a box. The collapsed state is remembered per page file and
+     heading text, so it survives every re-render of the document. */
   function addStatusBoxToggle(section, heading) {
-    var toggle = el("button", { class: "status-box-toggle", type: "button" });
-    function show(collapsed) {
-      section.classList.toggle("collapsed", collapsed);
-      toggle.textContent = collapsed ? "\u25B8" : "\u25BE";
-      toggle.setAttribute("aria-expanded", String(!collapsed));
-      toggle.setAttribute("aria-label", (collapsed ? "Expand section: " : "Collapse section: ") + heading);
-    }
-    show(loadStatusBoxCollapsed(heading));
+    var toggle = el("button", { class: "status-box-toggle", type: "button", "data-command": "fold-box" });
     toggle.addEventListener("mousedown", function (event) { event.preventDefault(); });
-    toggle.addEventListener("click", function () {
-      var collapsed = !section.classList.contains("collapsed");
-      show(collapsed);
-      saveStatusBoxCollapsed(heading, collapsed);
-    });
+    section.dataset.heading = heading;
     section.append(toggle);
+    showStatusBox(section, loadStatusBoxCollapsed(heading));
+  }
+
+  function toggleStatusBox(section) {
+    var collapsed = !section.classList.contains("collapsed");
+    showStatusBox(section, collapsed);
+    saveStatusBoxCollapsed(section.dataset.heading, collapsed);
   }
 
   function statusItemDismissedKey(heading) {
-    return DISMISSED_KEY_PREFIX + decodeURIComponent(location.pathname.slice(1)) + ":" + heading;
+    return DISMISSED_KEY_PREFIX + PAGE_ID + ":" + DOCUMENT_PATH + ":" + heading;
   }
 
   function isStatusItemDismissed(heading) {
@@ -556,32 +602,37 @@
     }
   }
 
-  /* Adds the dismiss control to an item. Clicking it files a general draft comment saying the item
-     was dismissed, and only once the server accepts that comment is the item hidden and remembered. */
   function addStatusItemDismiss(item, heading) {
     var button = el("button", {
       class: "status-item-dismiss",
       type: "button",
+      "data-command": "dismiss-item",
       text: "\u00D7",
       "aria-label": "Dismiss: " + heading,
       title: "Dismiss",
     });
     button.addEventListener("mousedown", function (event) { event.preventDefault(); });
-    button.addEventListener("click", function () {
-      button.disabled = true;
-      post("/api/general-threads", { body: "Dismissed: " + heading })
-        .then(function () {
-          showBanner("");
-          saveStatusItemDismissed(heading);
-          item.hidden = true;
-          return refresh(true);
-        })
-        .catch(function (error) {
-          button.disabled = false;
-          showBanner(error.message, true);
-        });
-    });
+    item.dataset.heading = heading;
     item.append(button);
+  }
+
+  /* Files a general draft comment saying the item was dismissed, and only once the server accepts that
+     comment is the item hidden and remembered. */
+  function dismissStatusItem(item) {
+    var button = item.querySelector(".status-item-dismiss");
+    var heading = item.dataset.heading;
+    button.disabled = true;
+    post("/api/general-threads", { body: "Dismissed: " + heading })
+      .then(function () {
+        updateBanner({ actionError: null });
+        saveStatusItemDismissed(heading);
+        item.hidden = true;
+        return refresh(true);
+      })
+      .catch(function (error) {
+        button.disabled = false;
+        updateBanner({ actionError: error.message });
+      });
   }
 
   /* Renders a box's blocks with each level-3 heading and the blocks up to the next one wrapped as a
@@ -794,19 +845,7 @@
     var area = el("textarea", { rows: "3", placeholder: placeholder, "data-key": key, "aria-label": placeholder });
     area.value = state.texts[key] || "";
     area.addEventListener("input", function () { state.texts[key] = area.value; });
-    area.addEventListener("keydown", function (event) {
-      var action = Segments.enterKeyAction(event);
-      if (action === "save-draft") {
-        event.preventDefault();
-        submit();
-      } else if (action === "send-all") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (state.data.session.state === "active") {
-          Promise.resolve(submit()).then(sendAllDrafts);
-        }
-      }
-    });
+    area.submitDraft = submit;
     return area;
   }
 
@@ -814,16 +853,9 @@
     var meta = el("div", { class: "meta" }, el("strong", { text: message.author === "agent" ? "Agent" : "You" }));
     if (message.state === "draft") {
       meta.append(el("span", { class: "badge draft", text: "Draft · only you can see this" }));
-      meta.append(
-        el("button", {
-          type: "button",
-          class: "link",
-          text: "Delete",
-          onclick: function () { act("/api/messages/" + message.id + "/delete"); },
-        })
-      );
+      meta.append(el("button", { type: "button", class: "link", "data-command": "delete-draft", text: "Delete" }));
     }
-    return el("div", { class: "message " + message.author }, meta, el("p", { class: "body", text: message.body }));
+    return el("div", { class: "message " + message.author, "data-message": String(message.id) }, meta, el("p", { class: "body", text: message.body }));
   }
 
   function renderThread(thread, active) {
@@ -836,12 +868,12 @@
     }
     var card = el(
       "article",
-      { class: "thread-card" + (thread.id === state.focusedThread ? " focused" : ""), "data-thread": String(thread.id) },
+      { class: "thread-card" + (thread.id === state.focusedThread ? " focused" : ""), "data-thread": String(thread.id), tabindex: "-1" },
       badges
     );
     if (!thread.general) {
       var quote = thread.quote.length > QUOTE_PREVIEW_CHARS ? thread.quote.slice(0, QUOTE_PREVIEW_CHARS) + "…" : thread.quote;
-      card.append(el("blockquote", { text: quote, onclick: function () { showInDocument(thread); } }));
+      card.append(el("blockquote", { text: quote, onclick: function () { runCommand("show-thread", { origin: this }); } }));
     }
     thread.messages.forEach(function (message) { card.append(renderMessage(message)); });
     if (active) {
@@ -859,17 +891,12 @@
         el(
           "div",
           { class: "row" },
-          el("button", {
-            type: "button",
-            class: "primary",
-            text: "Add reply draft",
-            onclick: submitReply,
-          }),
+          el("button", { type: "button", class: "primary", "data-command": "save-draft", text: "Add reply draft" }),
           el("button", {
             type: "button",
             class: thread.status === "resolved" ? "" : "resolve",
+            "data-command": "resolve-thread",
             text: thread.status === "resolved" ? "Reopen" : "Resolve",
-            onclick: function () { act("/api/threads/" + thread.id + (thread.status === "resolved" ? "/reopen" : "/resolve")); },
           })
         )
       );
@@ -903,21 +930,8 @@
       el(
         "div",
         { class: "row" },
-        el("button", {
-          type: "button",
-          class: "primary",
-          text: "Add draft",
-          onclick: submitComment,
-        }),
-        el("button", {
-          type: "button",
-          text: "Cancel",
-          onclick: function () {
-            state.composing = false;
-            delete state.texts["new"];
-            renderAll();
-          },
-        })
+        el("button", { type: "button", class: "primary", "data-command": "save-draft", text: "Add draft" }),
+        el("button", { type: "button", "data-command": "cancel-comment", text: "Cancel" })
       )
     );
   }
@@ -936,7 +950,7 @@
       { class: "thread-card composer" },
       el("div", { class: "meta", text: "General message" }),
       area,
-      el("div", { class: "row" }, el("button", { type: "button", class: "primary", text: "Add draft", onclick: submitMessage }))
+      el("div", { class: "row" }, el("button", { type: "button", class: "primary", "data-command": "save-draft", text: "Add draft" }))
     );
   }
 
@@ -996,23 +1010,15 @@
     send.disabled = !active || !data.draft_count;
     $("commit").disabled = !active || !data.file.ok;
     $("stop").disabled = !active;
-    if (!active) {
-      showBanner("This review is stopped. Restart the server with --resume to accept changes again.", false);
-    }
+    updateBanner({ stopped: !active });
   }
 
   var claudeSessionId = null;
 
   function buildSessionIdRow() {
-    var copyButton = el("button", { type: "button", class: "session-id-copy", text: "Copy" });
+    var copyButton = el("button", { type: "button", class: "session-id-copy", "data-command": "copy-session-id", text: "Copy" });
     // Keeps focus in the rename field so clicking Copy does not trigger its save-on-blur.
     copyButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
-    copyButton.addEventListener("click", function () {
-      navigator.clipboard.writeText(claudeSessionId).then(function () {
-        copyButton.textContent = "Copied";
-        setTimeout(function () { copyButton.textContent = "Copy"; }, 1500);
-      });
-    });
     return el("div", { class: "session-id-row" },
       el("span", { text: "Claude Code session ID: " }),
       el("code", { text: claudeSessionId }),
@@ -1024,9 +1030,10 @@
       return;
     }
     state.renamingSession = true;
+    var restoreFocus = rememberFocus(document.activeElement);
     var nameEl = $("file-name");
     var input = el("input", { type: "text", class: "rename-input", maxlength: "200" });
-    input.value = state.data.session.name || nameEl.textContent;
+    input.defaultValue = state.data.session.name || nameEl.textContent;
     var idRow = claudeSessionId ? buildSessionIdRow() : null;
     var finished = false;
     function finish(save) {
@@ -1035,6 +1042,7 @@
       }
       finished = true;
       state.renamingSession = false;
+      state.finishRename = null;
       input.remove();
       if (idRow) {
         idRow.remove();
@@ -1050,11 +1058,13 @@
       if (event.key === "Enter") {
         event.preventDefault();
         finish(true);
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        finish(false);
+        restoreFocus();
       }
     });
+    state.finishRename = function (save) {
+      finish(save);
+      restoreFocus();
+    };
     input.addEventListener("blur", function () { finish(true); });
     nameEl.hidden = true;
     nameEl.after(input);
@@ -1065,7 +1075,222 @@
     input.select();
   }
 
-  $("file-name").addEventListener("click", startRename);
+  $("file-name").addEventListener("click", function () { runCommand("rename"); });
+
+  /* ---- leaving the page --------------------------------------------------------- */
+
+  function hasUnsavedRename() {
+    var input = document.querySelector(".rename-input");
+    return !!input && input.value !== input.defaultValue;
+  }
+
+  window.addEventListener("beforeunload", function (event) {
+    var threadIds = state.data ? state.data.threads.map(function (thread) { return thread.id; }) : [];
+    if (hasUnsavedRename() || Segments.hasUnsavedText(state.texts, threadIds)) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+
+  /* ---- session picker ----------------------------------------------------------- */
+
+  var pickerToggleEl = $("sessions-toggle");
+  var pickerEl = $("sessions-panel");
+  var pickerListEl = $("sessions-list");
+  var pickerMessageEl = $("sessions-message");
+  var pickerFilterEl = $("sessions-filter");
+  /* generation changes on every close, so that replies to an earlier opening are ignored. */
+  var picker = { open: false, generation: 0, timer: null, shown: "", selected: null, restoreFocus: null };
+
+  function showPickerMessage(message, isError) {
+    pickerMessageEl.hidden = !message;
+    pickerMessageEl.textContent = message;
+    pickerMessageEl.className = isError ? "error" : "";
+  }
+
+  function pickerRows() {
+    return Array.prototype.slice.call(pickerListEl.querySelectorAll("a"));
+  }
+
+  function pickerRow(page, userHome) {
+    var key = page.id + "/" + page.file;
+    var current = page.id === PAGE_ID && page.file === DOCUMENT_PATH;
+    var props = { href: page.address, "data-page": key };
+    if (current) {
+      props["aria-current"] = "page";
+    }
+    return el("li", {}, el("a", props,
+      el("span", { class: "session-name", text: page.name }),
+      el("span", { class: "session-folder", text: Segments.shortenHome(page.folder, userHome) }),
+      el("span", { class: "session-flags" },
+        el("span", { class: page.live ? "session-live" : "session-ended", text: page.live ? "live" : "ended" }),
+        page.needs_input ? el("span", { class: "badge pending", text: "needs your input" }) : null,
+        current ? el("span", { class: "badge", text: "this page" }) : null)));
+  }
+
+  /* Rebuilt only when the list changes, keeping the focused row and the scroll position. */
+  function renderPicker(payload) {
+    var signature = JSON.stringify(payload);
+    if (signature === picker.shown) {
+      return;
+    }
+    picker.shown = signature;
+    var focused = pickerListEl.contains(document.activeElement) ? document.activeElement.dataset.page : null;
+    var scroll = pickerEl.scrollTop;
+    pickerListEl.replaceChildren.apply(pickerListEl, Segments.orderPages(payload.pages).map(function (page) {
+      return pickerRow(page, payload.user_home);
+    }));
+    pickerEl.scrollTop = scroll;
+    filterPicker();
+    pickerRows().forEach(function (row) {
+      if (row.dataset.page === focused) {
+        row.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function shownPickerRows() {
+    return pickerRows().filter(function (row) { return !row.parentNode.hidden; });
+  }
+
+  function selectPickerRow(row) {
+    picker.selected = row ? row.dataset.page : null;
+    pickerRows().forEach(function (other) {
+      other.classList.toggle("key-current", other === row);
+    });
+    if (row) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  /* Hides the rows the filter rules out and keeps one of the others selected, preferring the row
+     already selected and then this page's own. */
+  function filterPicker() {
+    var rows = pickerRows();
+    var matches = Segments.filterByQuery(rows, pickerFilterEl.value, function (row) {
+      return row.querySelector(".session-name").textContent + " " + row.querySelector(".session-folder").textContent;
+    });
+    rows.forEach(function (row) { row.parentNode.hidden = matches.indexOf(row) === -1; });
+    var kept = matches.filter(function (row) { return row.dataset.page === picker.selected; })[0];
+    var current = matches.filter(function (row) { return row.hasAttribute("aria-current"); })[0];
+    selectPickerRow(kept || current || matches[0]);
+  }
+
+  function movePickerSelection(step) {
+    var rows = shownPickerRows();
+    var index = rows.findIndex(function (row) { return row.dataset.page === picker.selected; });
+    var row = rows[Segments.stepIndex(index, step, rows.length)];
+    var rowFocused = pickerListEl.contains(document.activeElement);
+    selectPickerRow(row);
+    if (rowFocused && row) {
+      row.focus();
+    }
+  }
+
+  function loadPicker(generation) {
+    fetch("/_idea-review/api/pages")
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        if (generation !== picker.generation) {
+          return;
+        }
+        if (!payload.ok) {
+          throw new Error(payload.error.message);
+        }
+        showPickerMessage(payload.pages.length ? "" : "There are no sessions.", false);
+        renderPicker(payload);
+      })
+      .catch(function (error) {
+        if (generation === picker.generation) {
+          showPickerMessage("Cannot load the session list: " + error.message, true);
+        }
+      })
+      .then(function () {
+        if (generation === picker.generation) {
+          picker.timer = setTimeout(function () { loadPicker(generation); }, PICKER_POLL_MILLISECONDS);
+        }
+      });
+  }
+
+  function placePicker() {
+    var button = pickerToggleEl.getBoundingClientRect();
+    var left = Math.min(button.right, window.innerWidth - 8) - pickerEl.offsetWidth;
+    pickerEl.style.left = Math.max(8, left) + "px";
+    pickerEl.style.top = button.bottom + 4 + "px";
+  }
+
+  function openPicker() {
+    picker.restoreFocus = rememberFocus(document.activeElement);
+    picker.open = true;
+    picker.selected = null;
+    picker.shown = "";
+    pickerFilterEl.value = "";
+    pickerListEl.replaceChildren();
+    showPickerMessage("Loading…", false);
+    pickerEl.hidden = false;
+    pickerToggleEl.setAttribute("aria-expanded", "true");
+    placePicker();
+    pickerFilterEl.focus();
+    loadPicker(picker.generation);
+  }
+
+  function closePicker() {
+    picker.open = false;
+    picker.generation += 1;
+    clearTimeout(picker.timer);
+    pickerEl.hidden = true;
+    pickerToggleEl.setAttribute("aria-expanded", "false");
+  }
+
+  function dismissPicker() {
+    closePicker();
+    picker.restoreFocus();
+  }
+
+  pickerFilterEl.addEventListener("input", function () {
+    picker.selected = null;
+    filterPicker();
+  });
+
+  pickerEl.addEventListener("keydown", function (event) {
+    var stroke = Segments.keyStroke(event);
+    var step = stroke === "ArrowDown" || stroke === "C-n" ? 1 : stroke === "ArrowUp" || stroke === "C-p" ? -1 : 0;
+    if (step) {
+      event.preventDefault();
+      movePickerSelection(step);
+    } else if (stroke === "Enter" && event.target === pickerFilterEl) {
+      event.preventDefault();
+      shownPickerRows().forEach(function (row) {
+        if (row.dataset.page === picker.selected) {
+          row.click();
+        }
+      });
+    }
+  });
+
+  /* A press elsewhere only closes the picker, so it still focuses or selects what it lands on. */
+  document.addEventListener("mousedown", function (event) {
+    if (picker.open && event.target !== pickerToggleEl && !pickerEl.contains(event.target)) {
+      closePicker();
+    }
+  });
+
+  /* A click inside an embedded frame reaches this page only as the window losing focus to it. */
+  window.addEventListener("blur", function () {
+    setTimeout(function () {
+      if (picker.open && document.activeElement && document.activeElement.tagName === "IFRAME") {
+        closePicker();
+      }
+    }, 0);
+  });
+
+  window.addEventListener("resize", function () {
+    if (picker.open) {
+      placePicker();
+    }
+  });
+
+  window.addEventListener("pagehide", closePicker);
 
   /* ---- keyboard thread viewer ------------------------------------------------- */
 
@@ -1135,6 +1360,9 @@
   }
 
   function showViewerThread(thread) {
+    if (!state.viewer.open) {
+      state.viewer.restoreFocus = rememberFocus(document.activeElement);
+    }
     state.viewer.open = true;
     state.viewer.threadId = thread ? thread.id : null;
     if (thread) {
@@ -1148,6 +1376,7 @@
   function closeViewer() {
     state.viewer.open = false;
     renderAll();
+    state.viewer.restoreFocus();
   }
 
   function stepViewer() {
@@ -1165,30 +1394,6 @@
       closeViewer();
     }
   });
-  $("thread-viewer-close").addEventListener("click", closeViewer);
-
-  /* Ctrl+L opens the viewer and then steps through the unresolved threads; Escape closes it. Typing elsewhere is left alone. */
-  document.addEventListener("keydown", function (event) {
-    if (!state.data) {
-      return;
-    }
-    if (event.key === "Escape" && state.viewer.open) {
-      event.preventDefault();
-      closeViewer();
-      return;
-    }
-    var plainCtrlL = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "l";
-    if (!plainCtrlL) {
-      return;
-    }
-    var active = document.activeElement;
-    if (isTextEntryTarget(active) && !viewerEl.contains(active)) {
-      return;
-    }
-    event.preventDefault();
-    stepViewer();
-  });
-
   function renderAll() {
     var data = state.data;
     var focus = document.activeElement;
@@ -1199,6 +1404,7 @@
     var threadScroll = threadsEl.scrollTop;
     var resolvedScroll = resolvedListEl.scrollTop;
     var selection = state.selection;
+    var restoreControl = rememberFocus(focus);
 
     renderBar(data);
     renderDocument(data);
@@ -1222,6 +1428,8 @@
     } else if (selection && !state.composing) {
       restoreSelection(selection);
     }
+    restoreControl();
+    applyMarks();
   }
 
   function restoreSelection(selection) {
@@ -1265,11 +1473,14 @@
   });
 
   commentButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
+
+  /* Opens the composer on the recorded selection and puts the cursor in it. */
   function startComment() {
-    if (!state.selection) {
-      return;
-    }
+    state.selectionAnchor = null;
     state.composing = true;
+    state.viewer.open = false;
+    state.showResolved = false;
+    setThreadsOpen(true);
     commentButton.hidden = true;
     renderAll();
     var area = threadsEl.querySelector('[data-key="new"]');
@@ -1278,21 +1489,9 @@
     }
   }
 
-  commentButton.addEventListener("click", startComment);
-
   function isTextEntryTarget(target) {
-    return !!target && !!target.closest && !!target.closest("input, textarea, [contenteditable]:not([contenteditable=false])");
+    return !!target && !!target.closest && !!target.closest("input:not([type=checkbox]), textarea, [contenteditable]:not([contenteditable=false])");
   }
-
-  /* Ctrl-O comments on the highlighted document text whenever the Comment button is showing. */
-  document.addEventListener("keydown", function (event) {
-    var plainCtrlO = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o";
-    if (!plainCtrlO || isTextEntryTarget(document.activeElement) || state.composing || commentButton.hidden) {
-      return;
-    }
-    event.preventDefault();
-    startComment();
-  });
 
   docEl.addEventListener("click", function (event) {
     var link = event.target.closest && event.target.closest("a[href]");
@@ -1305,6 +1504,7 @@
       return;
     }
     state.focusedThread = Number(span.dataset.threads.split(" ")[0]);
+    setThreadsOpen(true);
     renderAll();
     var card = document.querySelector('[data-thread="' + state.focusedThread + '"]');
     if (card) {
@@ -1312,44 +1512,14 @@
     }
   });
 
-  $("send").addEventListener("click", function () { act("/api/send"); });
-
   function sendAllDrafts() {
     if (!$("send").disabled) {
       act("/api/send");
     }
   }
 
-  document.addEventListener("keydown", function (event) {
-    if (Segments.enterKeyAction(event) === "send-all") {
-      event.preventDefault();
-      sendAllDrafts();
-    }
-  });
-  $("commit").addEventListener("click", function () {
-    if (state.data && state.data.file.ok) {
-      act("/api/commit", { sha: state.data.file.sha });
-    }
-  });
-  $("stop").addEventListener("click", function () {
-    if (window.confirm("Stop the review? The agent is told the review is over and no more changes are accepted.")) {
-      act("/api/stop");
-    }
-  });
-  $("show-changes").addEventListener("click", function () {
-    state.showChanges = !state.showChanges;
-    renderAll();
-  });
   $("show-removed").addEventListener("change", function (event) {
     state.showRemoved = event.target.checked;
-    renderAll();
-  });
-  $("resolved-toggle").addEventListener("click", function () {
-    state.showResolved = !state.showResolved;
-    renderAll();
-  });
-  $("resolved-close").addEventListener("click", function () {
-    state.showResolved = false;
     renderAll();
   });
 
@@ -1449,24 +1619,26 @@
     }));
   }
 
+  var restoreAgentsFocus = null;
+
   function setAgentsModalOpen(open) {
+    if (open) {
+      restoreAgentsFocus = rememberFocus(document.activeElement);
+    }
     agentsModalEl.hidden = !open;
     agentsToggleEl.setAttribute("aria-expanded", String(open));
+    if (open) {
+      $("agents-close").focus();
+    } else {
+      restoreAgentsFocus();
+    }
   }
 
-  agentsToggleEl.addEventListener("click", function () { setAgentsModalOpen(agentsModalEl.hidden); });
-  $("agents-close").addEventListener("click", function () { setAgentsModalOpen(false); });
   agentsModalEl.addEventListener("click", function (event) {
     if (event.target === agentsModalEl) {
       setAgentsModalOpen(false);
     }
   });
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && !agentsModalEl.hidden) {
-      setAgentsModalOpen(false);
-    }
-  });
-
   function renderClaudeStatus(claudeState) {
     var label = Segments.claudeStatusLabel(claudeState, Date.now() / 1000);
     var statusEl = $("claude-status");
@@ -1481,24 +1653,14 @@
   var recycleStatusEl = $("recycle-status");
   var recycleKey = null;
   var recycleHandedOverToClaudec = false;
+  var recycleSession = { enabled: false };
 
-  function copyButtonFor(text) {
-    var button = el("button", { type: "button", text: "Copy" });
-    button.addEventListener("click", function () {
-      navigator.clipboard.writeText(text).then(function () {
-        button.textContent = "Copied";
-        setTimeout(function () { button.textContent = "Copy"; }, 1500);
-      });
-    });
-    return button;
+  function recycleCommand(payload) {
+    return payload.recycle === "ready" && !payload.claudec ? "claudes-from " + payload.sessionId : null;
   }
 
   function cancelRecycleButton() {
-    var button = el("button", { type: "button", text: "Cancel" });
-    button.addEventListener("click", function () {
-      post("/api/recycle/cancel").catch(function (error) { showBanner(error.message, true); });
-    });
-    return button;
+    return el("button", { type: "button", "data-command": "cancel-recycle", text: "Cancel" });
   }
 
   /* Rebuilt only when what it shows changes, so a Copy button keeps its "Copied" label between polls. */
@@ -1508,6 +1670,7 @@
       return;
     }
     recycleKey = key;
+    recycleSession = payload;
     recycleHandedOverToClaudec = payload.recycle === "ready" && payload.claudec;
     recycleButtonEl.hidden = !payload.enabled || Boolean(payload.recycle);
     recycleStatusEl.hidden = !payload.enabled || !payload.recycle;
@@ -1519,11 +1682,10 @@
     } else if (payload.claudec) {
       recycleStatusEl.replaceChildren("Handed over. A new session is starting and this page reconnects by itself.");
     } else {
-      var command = "claudes-from " + payload.sessionId;
       recycleStatusEl.replaceChildren(
         "Handed over. Quit Claude, then paste this into a terminal in the same folder:",
-        el("code", { text: command }),
-        copyButtonFor(command),
+        el("code", { text: recycleCommand(payload) }),
+        el("button", { type: "button", "data-command": "copy-recycle", text: "Copy" }),
         cancelRecycleButton());
     }
   }
@@ -1535,26 +1697,24 @@
     }
   }
 
-  recycleButtonEl.addEventListener("click", function () {
-    if (window.confirm("Recycle this session? Claude writes a handover, this session ends and a fresh one continues from it.")) {
-      act("/api/recycle");
-    }
-  });
-
   function pollSession() {
-    fetch(APP_ROUTE_PREFIX + "/api/session")
+    fetch(APP_ROUTE_PREFIX + "/api/session?" + DOCUMENT_QUERY)
       .then(function (response) { return response.json(); })
       .then(function (payload) {
         if (!payload.ok) {
           return;
         }
+        updateBanner({ ended: !payload.live });
         renderClaudeStatus(payload.claudeState);
         renderRecycle(payload);
         claudeSessionId = payload.sessionId || null;
         if (payload.enabled) {
           sessionPanelEl.hidden = false;
+          var restoreControl = rememberFocus(document.activeElement);
           renderSession(payload);
+          restoreControl();
           renderSubagents(payload.subagents || []);
+          applyMarks();
         }
       })
       .catch(renderRecycleServerGone)
@@ -1671,14 +1831,14 @@
 
   sessionHeadEl.addEventListener("click", function (event) {
     if (!isNestedControl(event.target)) {
-      toggleSession();
+      runCommand("session-panel");
     }
   });
 
   sessionHeadEl.addEventListener("keydown", function (event) {
     if ((event.key === "Enter" || event.key === " ") && event.target === sessionHeadEl) {
       event.preventDefault();
-      toggleSession();
+      runCommand("session-panel");
     }
   });
 
@@ -1827,7 +1987,7 @@
   function taskElement(task) {
     var box = el("input", { type: "checkbox", disabled: "", "aria-label": task.state === "done" ? "Done" : "Not done" });
     box.checked = task.state === "done";
-    var item = el("li", { class: task.state }, box, markdownBody("task-text markdown", task.text));
+    var item = el("li", { class: task.state, "data-task": String(task.id) }, box, markdownBody("task-text markdown", task.text));
     if (task.state === "needs_input") {
       item.append(el("span", { class: "needs-you", text: "needs you", title: "Claude is waiting for your input" }));
     }
@@ -1837,7 +1997,7 @@
         type: "button",
         title: "Clear this task",
         "aria-label": "Clear task",
-        onclick: function () { act("/api/tasks/" + task.id + "/clear"); },
+        "data-command": "clear-task",
       }, "×")
     );
     return item;
@@ -1845,7 +2005,7 @@
 
   function renderTasks(data) {
     var tasks = data.tasks || [];
-    var clearDone = el("button", { type: "button", text: "Clear done", onclick: function () { act("/api/tasks/clear-done"); } });
+    var clearDone = el("button", { type: "button", "data-command": "clear-done", text: "Clear done" });
     clearDone.disabled = !tasks.some(function (task) { return task.state === "done"; });
     var head = el("div", { class: "tasks-head" }, el("strong", { text: "Tasks" }), clearDone);
     if (!tasks.length) {
@@ -1862,25 +2022,7 @@
   });
   docEl.addEventListener("scroll", scheduleTocActive, { passive: true });
 
-  tocToggleEl.addEventListener("click", function () { setTocOpen(!tocOpen); });
-  document.addEventListener("keydown", function (event) {
-    var typing = event.target.closest && event.target.closest("input, textarea, select, [contenteditable]");
-    if (event.key.toLowerCase() !== "t" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || typing) {
-      return;
-    }
-    event.preventDefault();
-    setTocOpen(!tocOpen);
-  });
-
   setTocOpen(tocOpen);
-
-  document.addEventListener("keydown", function (event) {
-    if (event.key.toLowerCase() !== "s" || !event.ctrlKey) {
-      return;
-    }
-    event.preventDefault();
-    $("send").click();
-  });
 
   /* ---- resizable threads column ------------------------------------------------ */
 
@@ -1992,4 +2134,973 @@
   });
 
   setThreadsWidth(loadThreadsWidth());
+
+  /* ---- areas, the marker and the selection ------------------------------------- */
+
+  var THREADS_OPEN_KEY = "idea-review.threadsOpen";
+  var sessionMessagesEl = $("session-messages");
+
+  /* The column of thread cards in front: the resolved list while it covers the threads. */
+  function threadListEl() {
+    return state.showResolved ? resolvedListEl : threadsEl;
+  }
+
+  /* The scrolling element of an area: "page", "threads" or "session". */
+  function areaElement(area) {
+    if (area === "page") {
+      return docEl;
+    }
+    return area === "threads" ? threadListEl() : sessionMessagesEl;
+  }
+
+  function availableAreas() {
+    var areas = ["page"];
+    if (state.threadsOpen || state.showResolved) {
+      areas.push("threads");
+    }
+    if (!sessionPanelEl.hidden && sessionOpen) {
+      areas.push("session");
+    }
+    return areas;
+  }
+
+  /* The paragraphs, headings, list items, table rows, code blocks and embedded pages the marker can
+     stand on, or the non-blank source lines while changes are shown. */
+  function pageItems() {
+    var selector = state.showChanges ? ".line" : "h1, h2, h3, h4, h5, h6, p, li, tr, pre, .code-block, .math-block, iframe.embedded-page";
+    return Array.prototype.filter.call(docEl.querySelectorAll(selector), function (item) {
+      var outer = item.parentElement.closest("li, tr, .code-block");
+      var partOfAnother = !!outer && item.tagName !== "LI";
+      return !partOfAnother && item.getClientRects().length > 0 && item.textContent + (item.getAttribute("src") || "") !== "";
+    });
+  }
+
+  function areaItems(area) {
+    if (area === "page") {
+      return pageItems();
+    }
+    var selector = area === "threads" ? ".thread-card" : ".session-message";
+    return Array.prototype.slice.call(areaElement(area).querySelectorAll(selector));
+  }
+
+  /* What identifies an item after its area has been drawn again. */
+  function itemSignature(item) {
+    if (item.dataset.thread) {
+      return item.dataset.thread;
+    }
+    if (item.classList.contains("composer")) {
+      return item.querySelector("textarea").dataset.key;
+    }
+    if (item.classList.contains("code-block")) {
+      return item.querySelector(".code-plain").textContent;
+    }
+    return item.tagName + "|" + (item.getAttribute("src") || item.textContent);
+  }
+
+  function rememberItem(items, index) {
+    return { index: index, signature: itemSignature(items[index]) };
+  }
+
+  function rememberedIndex(items, remembered) {
+    return remembered ? Segments.findRemembered(items.map(itemSignature), remembered) : -1;
+  }
+
+  function markedItem(area) {
+    var items = areaItems(area);
+    return items[rememberedIndex(items, state.marker[area])] || null;
+  }
+
+  /* The page items from the selection's start to the marker, in page order; none outside a selection. */
+  function selectedItems() {
+    var items = pageItems();
+    var from = rememberedIndex(items, state.selectionAnchor);
+    var to = rememberedIndex(items, state.marker.page);
+    return from < 0 || to < 0 ? [] : items.slice(Math.min(from, to), Math.max(from, to) + 1);
+  }
+
+  /* Draws the marker of each area, the selection and the sign of the current area. */
+  function applyMarks() {
+    [mainEl, resolvedListEl, sessionPanelEl].forEach(function (root) {
+      root.querySelectorAll(".key-current, .key-selected, .key-area").forEach(function (node) {
+        node.classList.remove("key-current", "key-selected", "key-area");
+      });
+    });
+    ["page", "threads", "session"].forEach(function (area) {
+      var items = areaItems(area);
+      var index = rememberedIndex(items, state.marker[area]);
+      if (index >= 0) {
+        state.marker[area] = rememberItem(items, index);
+        items[index].classList.add("key-current");
+      }
+    });
+    selectedItems().forEach(function (item) { item.classList.add("key-selected"); });
+    if (state.keyboardUsed) {
+      areaElement(state.area).classList.add("key-area");
+    }
+  }
+
+  function focusArea() {
+    var card = state.area === "threads" ? markedItem("threads") : null;
+    (card || areaElement(state.area)).focus({ preventScroll: true });
+  }
+
+  /* Makes the area current and puts its marker on the item at the index. */
+  function markAt(area, items, index, block) {
+    if (!items[index]) {
+      return;
+    }
+    state.area = area;
+    state.keyboardUsed = true;
+    state.marker[area] = rememberItem(items, index);
+    applyMarks();
+    focusArea();
+    tocPinned = false;
+    items[index].scrollIntoView({ block: block || "nearest" });
+  }
+
+  function firstVisibleIndex(items, scroller) {
+    var top = scroller.getBoundingClientRect().top;
+    var index = items.findIndex(function (item) { return item.getBoundingClientRect().bottom > top + 1; });
+    return index < 0 ? items.length - 1 : index;
+  }
+
+  function currentArea() {
+    return availableAreas().indexOf(state.area) === -1 ? "page" : state.area;
+  }
+
+  function moveMarker(step) {
+    var area = currentArea();
+    var items = areaItems(area);
+    var current = rememberedIndex(items, state.marker[area]);
+    var index = current < 0 ? firstVisibleIndex(items, areaElement(area)) : Segments.stepIndex(current, step, items.length);
+    markAt(area, items, index);
+  }
+
+  function isSectionItem(item) {
+    return /^H[1-6]$/.test(item.tagName) || (item.classList.contains("line") && /\bh[1-6]\b/.test(item.className));
+  }
+
+  function moveSection(step) {
+    var items = pageItems();
+    var current = rememberedIndex(items, state.marker.page);
+    if (current < 0) {
+      current = firstVisibleIndex(items, docEl) - (step > 0 ? 1 : 0);
+    }
+    var beyond = items.map(function (item, index) { return index; }).filter(function (index) {
+      return isSectionItem(items[index]) && (step > 0 ? index > current : index < current);
+    });
+    markAt("page", items, step > 0 ? beyond[0] : beyond[beyond.length - 1], "start");
+  }
+
+  function scrollByLine(step) {
+    var scroller = areaElement(currentArea());
+    tocPinned = false;
+    scroller.scrollBy(0, step * (parseFloat(getComputedStyle(scroller).lineHeight) || 20));
+  }
+
+  function goToEdge(toEnd) {
+    var area = currentArea();
+    var items = areaItems(area);
+    markAt(area, items, toEnd ? items.length - 1 : 0);
+    var scroller = areaElement(area);
+    scroller.scrollTop = toEnd ? scroller.scrollHeight : 0;
+  }
+
+  function goToNextArea() {
+    var areas = availableAreas();
+    state.area = areas[(areas.indexOf(currentArea()) + 1) % areas.length];
+    state.keyboardUsed = true;
+    applyMarks();
+    focusArea();
+  }
+
+  function startSelection() {
+    var items = pageItems();
+    var current = rememberedIndex(items, state.marker.page);
+    var index = current < 0 ? firstVisibleIndex(items, docEl) : current;
+    if (items[index]) {
+      state.selectionAnchor = rememberItem(items, index);
+      markAt("page", items, index);
+    }
+  }
+
+  function endSelection() {
+    state.selectionAnchor = null;
+    applyMarks();
+  }
+
+  /* The source range of an embedded page, which has no text spans to read it from. */
+  function iframeRange(frame) {
+    var content = fileContent();
+    var index = Array.prototype.indexOf.call(docEl.querySelectorAll("iframe.embedded-page"), frame);
+    var frames = Markdown.blocksOnLines(content, 1, Segments.splitLines(content).length).filter(function (block) {
+      return block.type === "html" && (Markdown.parse(content.slice(block.start, block.end))[0] || {}).type === "iframe";
+    });
+    return frames[index] || null;
+  }
+
+  /* The source range of the text an item shows, or null when it shows none of the file. */
+  function itemRange(item) {
+    if (item.tagName === "IFRAME") {
+      return iframeRange(item);
+    }
+    var spans = Array.prototype.slice.call(item.querySelectorAll("[data-start]"));
+    if (item.dataset.start !== undefined) {
+      spans.push(item);
+    }
+    if (item.tagName === "LI") {
+      spans = spans.filter(function (span) { return span.closest("li") === item; });
+    }
+    return coveringRange(spans.map(function (span) { return { start: spanStart(span), end: spanEnd(span) }; }));
+  }
+
+  function coveringRange(ranges) {
+    var found = ranges.filter(Boolean);
+    if (!found.length) {
+      return null;
+    }
+    return {
+      start: Math.min.apply(null, found.map(function (range) { return range.start; })),
+      end: Math.max.apply(null, found.map(function (range) { return range.end; })),
+    };
+  }
+
+  /* What a new comment would be on: the keyboard selection, else highlighted text, else the marked item. */
+  function commentTarget(context) {
+    var selected = selectedItems();
+    var range;
+    if (selected.length) {
+      range = coveringRange(selected.map(itemRange));
+    } else if (context.highlight) {
+      range = context.highlight;
+    } else {
+      var item = markedItem("page");
+      range = item && itemRange(item);
+    }
+    if (!range || !fileContent().slice(range.start, range.end).trim()) {
+      return null;
+    }
+    return { start: range.start, end: range.end, quote: fileContent().slice(range.start, range.end) };
+  }
+
+  function setThreadsOpen(open) {
+    state.threadsOpen = open;
+    mainEl.classList.toggle("threads-closed", !open);
+    if (!open && threadsEl.contains(document.activeElement)) {
+      docEl.focus({ preventScroll: true });
+    }
+    if (!open && state.area === "threads" && !state.showResolved) {
+      state.area = "page";
+    }
+    try {
+      window.localStorage.setItem(THREADS_OPEN_KEY, String(open));
+    } catch (error) {
+      /* storage unavailable: the state lasts for this page only */
+    }
+    applyMarks();
+  }
+
+  function loadThreadsOpen() {
+    try {
+      return window.localStorage.getItem(THREADS_OPEN_KEY) !== "false";
+    } catch (error) {
+      return true;
+    }
+  }
+
+  /* A click or a Tab into an area makes it current; typing in a box leaves the current area alone. */
+  function noteArea(event) {
+    if (isTextEntryTarget(event.target)) {
+      return;
+    }
+    var area = ["page", "threads", "session"].filter(function (name) { return areaElement(name).contains(event.target); })[0];
+    if (area && area !== state.area) {
+      state.area = area;
+      applyMarks();
+    }
+  }
+
+  document.addEventListener("focusin", noteArea);
+  document.addEventListener("mousedown", noteArea);
+
+  /* ---- focus across redraws ----------------------------------------------------- */
+
+  function focusableIn(container) {
+    return Array.prototype.slice.call(container.querySelectorAll("button, a[href], textarea, input, [data-thread]"));
+  }
+
+  function focusSignature(node) {
+    if (node.tagName === "TEXTAREA") {
+      return node.dataset.key;
+    }
+    if (node.dataset.command) {
+      var owner = node.closest("[data-message], [data-thread], [data-task], [data-heading]");
+      var name = owner ? owner.dataset.message || owner.dataset.thread || owner.dataset.task || owner.dataset.heading : "";
+      return node.dataset.command + "|" + name;
+    }
+    return node.tagName + "|" + (node.dataset.thread || (node.getAttribute("href") || "") + "|" + node.textContent);
+  }
+
+  /* Returns a function that puts focus back on the element, or on its replacement when the part of the
+     page holding it has been drawn again. */
+  function rememberFocus(node) {
+    var containers = [docEl, threadsEl, resolvedListEl, $("thread-viewer-body"), $("toc"), $("tasks"),
+      sessionMessagesEl, $("session-activity"), $("recycle-status")];
+    var container = node && containers.filter(function (candidate) { return candidate !== node && candidate.contains(node); })[0];
+    var signature = container ? focusSignature(node) : null;
+    var index = container ? focusableIn(container).indexOf(node) : -1;
+    return function () {
+      if (!node || node === document.body) {
+        if (document.activeElement) {
+          document.activeElement.blur();
+        }
+      } else if (node.isConnected) {
+        node.focus({ preventScroll: true });
+      } else if (container) {
+        var candidates = focusableIn(container);
+        var signatures = candidates.map(focusSignature);
+        var found = Segments.findRemembered(signatures, { signature: signature, index: index });
+        if (signatures[found] === signature) {
+          candidates[found].focus({ preventScroll: true });
+        }
+      }
+    };
+  }
+
+  /* ---- popups, the filtered list and the key panel ------------------------------ */
+
+  var chooserEl = $("chooser");
+  var chooserFilterEl = $("chooser-filter");
+  var chooserListEl = $("chooser-list");
+  var keysEl = $("keys-panel");
+  var chooser = { entries: [], shown: [], index: 0, restoreFocus: null };
+  var restoreKeysFocus = null;
+
+  /* The open popups, front one first. */
+  function openPopups() {
+    return [
+      { element: chooserEl, close: closeChooser },
+      { element: keysEl, close: closeKeys },
+      { element: viewerEl, close: closeViewer },
+      { element: agentsModalEl, close: function () { setAgentsModalOpen(false); } },
+      { element: pickerEl, close: dismissPicker },
+    ].filter(function (popup) { return !popup.element.hidden; });
+  }
+
+  function keepTabInside(popup, event) {
+    var controls = Array.prototype.filter.call(
+      popup.querySelectorAll("button:not(:disabled), a[href], input, textarea"),
+      function (control) { return control.getClientRects().length > 0; }
+    );
+    if (!controls.length) {
+      event.preventDefault();
+      return;
+    }
+    var index = controls.indexOf(document.activeElement);
+    var step = event.shiftKey ? -1 : 1;
+    event.preventDefault();
+    controls[index < 0 ? 0 : (index + step + controls.length) % controls.length].focus();
+  }
+
+  function selectEntry(index) {
+    chooser.index = index;
+    Array.prototype.forEach.call(chooserListEl.children, function (row, position) {
+      row.setAttribute("aria-selected", String(position === index));
+      if (position === index) {
+        chooserFilterEl.setAttribute("aria-activedescendant", row.id);
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function chooseEntry(entry) {
+    if (entry && !entry.reason) {
+      closeChooser();
+      entry.run();
+    }
+  }
+
+  function renderChooser() {
+    chooser.shown = Segments.filterByQuery(chooser.entries, chooserFilterEl.value, function (entry) { return entry.name; });
+    chooserListEl.replaceChildren.apply(chooserListEl, chooser.shown.map(function (entry, index) {
+      var props = { id: "chooser-row-" + index, role: "option", "aria-disabled": String(!!entry.reason) };
+      if (entry.command) {
+        props["data-command-id"] = entry.command;
+      }
+      var row = el("li", props,
+        el("span", { class: "entry-name", text: entry.name }),
+        entry.reason ? el("span", { class: "entry-reason", text: entry.reason }) : null,
+        entry.key ? el("span", { class: "entry-key", text: entry.key }) : null);
+      row.addEventListener("mousedown", function (event) { event.preventDefault(); });
+      row.addEventListener("click", function () { chooseEntry(entry); });
+      return row;
+    }));
+    selectEntry(Math.max(0, chooser.shown.findIndex(function (entry) { return !entry.reason; })));
+  }
+
+  /* Opens the list of {name, key, reason, command, run} entries with its filter focused; an entry with a
+     reason is shown and cannot be chosen. */
+  function openChooser(label, entries) {
+    if (chooserEl.hidden) {
+      chooser.restoreFocus = rememberFocus(document.activeElement);
+    }
+    chooser.entries = entries;
+    chooserEl.hidden = false;
+    chooserFilterEl.value = "";
+    chooserFilterEl.placeholder = label;
+    chooserFilterEl.setAttribute("aria-label", label);
+    renderChooser();
+    chooserFilterEl.focus();
+  }
+
+  function closeChooser() {
+    chooserEl.hidden = true;
+    chooser.restoreFocus();
+  }
+
+  chooserFilterEl.addEventListener("input", renderChooser);
+  chooserFilterEl.addEventListener("keydown", function (event) {
+    var stroke = Segments.keyStroke(event);
+    var step = stroke === "ArrowDown" || stroke === "C-n" ? 1 : stroke === "ArrowUp" || stroke === "C-p" ? -1 : 0;
+    if (step) {
+      event.preventDefault();
+      selectEntry(Segments.stepIndex(chooser.index, step, chooser.shown.length));
+    } else if (stroke === "Enter") {
+      event.preventDefault();
+      chooseEntry(chooser.shown[chooser.index]);
+    }
+  });
+  chooserEl.addEventListener("click", function (event) {
+    if (event.target === chooserEl) {
+      closeChooser();
+    }
+  });
+
+  function showKey(key) {
+    return key.replace("C-S-", "C-Shift-").replace("Escape", "Esc");
+  }
+
+  function showKeys(command) {
+    return command.keys.map(showKey).join(", ");
+  }
+
+  function openKeys() {
+    restoreKeysFocus = rememberFocus(document.activeElement);
+    var rows = COMMANDS.filter(function (command) { return command.keys.length; })
+      .map(function (command) { return [showKeys(command), command.name]; })
+      .concat([
+        ["C-n, C-p, Up, Down", "Move in the command list and the session picker"],
+        ["Enter", "Choose in the command list and the session picker"],
+        ["Tab", "Move between controls"],
+        ["Arrows", "Resize the column or panel whose separator has focus"],
+      ]);
+    $("keys-body").replaceChildren(el("table", {}, el.apply(null, ["tbody", {}].concat(rows.map(function (row) {
+      return el("tr", {}, el("th", { text: row[0] }), el("td", { text: row[1] }));
+    })))));
+    keysEl.hidden = false;
+    $("keys-dialog").focus();
+  }
+
+  function closeKeys() {
+    keysEl.hidden = true;
+    restoreKeysFocus();
+  }
+
+  keysEl.addEventListener("click", function (event) {
+    if (event.target === keysEl) {
+      closeKeys();
+    }
+  });
+
+  /* ---- commands ----------------------------------------------------------------- */
+
+  var keyStatusTimer = null;
+
+  /* Shows a short note in the header: a waiting key prefix or why a key did nothing. */
+  function showKeyStatus(text, milliseconds) {
+    clearTimeout(keyStatusTimer);
+    $("key-status").textContent = text;
+    if (text) {
+      keyStatusTimer = setTimeout(function () { showKeyStatus(""); }, milliseconds);
+    }
+  }
+
+  function copyText(text, button) {
+    navigator.clipboard.writeText(text).then(function () {
+      if (button) {
+        button.textContent = "Copied";
+        setTimeout(function () { button.textContent = "Copy"; }, 1500);
+      } else {
+        showKeyStatus("Copied", 2000);
+      }
+    }).catch(function (error) {
+      updateBanner({ actionError: "Cannot copy: " + error.message });
+    });
+  }
+
+  /* What a command acts from: the button pressed, if any, else what has focus and is highlighted. */
+  function commandContext(button) {
+    var focus = button || document.activeElement;
+    return {
+      origin: button || null,
+      focus: focus,
+      highlight: state.data ? readDocumentSelection() : null,
+      field: focus && focus.tagName === "TEXTAREA" && focus.submitDraft ? focus : null,
+    };
+  }
+
+  /* The element matching the selector that holds the pressed button, the focus or the page marker. */
+  function targetIn(context, selector) {
+    if (context.origin) {
+      return context.origin.closest(selector);
+    }
+    var focus = context.focus;
+    if (focus && focus !== docEl && docEl.contains(focus) && focus.closest(selector)) {
+      return focus.closest(selector);
+    }
+    var marked = markedItem("page");
+    return marked ? marked.closest(selector) : null;
+  }
+
+  function threadById(id) {
+    return state.data.threads.filter(function (thread) { return thread.id === Number(id); })[0] || null;
+  }
+
+  function currentThread(context) {
+    var from = context.origin || context.focus;
+    var card = from && from.closest && from.closest("[data-thread]");
+    if (!card && state.area === "threads") {
+      card = markedItem("threads");
+    }
+    if (card && card.dataset.thread) {
+      return threadById(card.dataset.thread);
+    }
+    if (state.focusedThread !== null && threadById(state.focusedThread)) {
+      return threadById(state.focusedThread);
+    }
+    var item = markedItem("page");
+    var span = item && item.querySelector("[data-threads]");
+    return span ? threadById(span.dataset.threads.split(" ")[0]) : null;
+  }
+
+  function stepThread(step) {
+    if (!state.showResolved) {
+      setThreadsOpen(true);
+    }
+    var ids = Array.prototype.map.call(threadListEl().querySelectorAll("[data-thread]"), function (card) { return card.dataset.thread; });
+    var marked = state.area === "threads" ? markedItem("threads") : null;
+    var current = ids.indexOf(marked && marked.dataset.thread ? marked.dataset.thread : String(state.focusedThread));
+    var id = ids[current < 0 && step < 0 ? ids.length - 1 : Segments.stepIndex(current, step, ids.length)];
+    if (id === undefined) {
+      return;
+    }
+    state.area = "threads";
+    showInDocument(threadById(id));
+    var items = areaItems("threads");
+    markAt("threads", items, items.findIndex(function (item) { return item.dataset.thread === id; }));
+  }
+
+  function actOnMarked() {
+    var area = currentArea();
+    var item = markedItem(area);
+    if (!item) {
+      return;
+    }
+    if (area === "threads") {
+      var box = item.querySelector("textarea");
+      if (box) {
+        box.focus();
+      }
+      return;
+    }
+    if (item.tagName === "H2" && item.parentElement.classList.contains("status-box")) {
+      toggleStatusBox(item.parentElement);
+      applyMarks();
+      return;
+    }
+    var links = item.querySelectorAll("a[href]");
+    if (links.length === 1) {
+      links[0].click();
+    } else if (links.length) {
+      links[0].focus();
+    }
+  }
+
+  function cancelComment() {
+    // A redraw highlights the recorded selection again, which only suits text the person highlighted.
+    if (state.commentFromMarks) {
+      state.selection = null;
+    }
+    state.composing = false;
+    delete state.texts["new"];
+    renderAll();
+    focusArea();
+  }
+
+  /* Closes the front popup or whatever else is open, else leaves the current text field. */
+  function cancel(context) {
+    var popup = openPopups()[0];
+    var field = isTextEntryTarget(context.focus) ? context.focus : null;
+    var emptyComposer = state.composing && !(state.texts["new"] || "").trim();
+    if (popup) {
+      popup.close();
+    } else if (state.showResolved) {
+      runCommand("resolved");
+    } else if (state.finishRename) {
+      state.finishRename(false);
+    } else if (state.selectionAnchor) {
+      endSelection();
+    } else if (emptyComposer && (!field || field.dataset.key === "new")) {
+      cancelComment();
+    } else if (field) {
+      var card = field.closest("[data-thread]");
+      if (card) {
+        state.area = "threads";
+        state.marker.threads = rememberItem([card], 0);
+        applyMarks();
+      }
+      field.blur();
+      focusArea();
+    }
+  }
+
+  function sendComments(context) {
+    var field = context.field;
+    var saved = field && field.value.trim() ? field.submitDraft() : null;
+    Promise.resolve(saved).then(sendAllDrafts);
+  }
+
+  function draftField(context) {
+    return context.origin ? context.origin.closest(".thread-card").querySelector("textarea") : context.field;
+  }
+
+  function saveDraft(context) {
+    Promise.resolve(draftField(context).submitDraft()).then(function () {
+      if (!context.origin && state.keyboardUsed && document.activeElement === document.body) {
+        focusArea();
+      }
+    });
+  }
+
+  function drafts() {
+    var found = [];
+    state.data.threads.forEach(function (thread) {
+      thread.messages.forEach(function (message) {
+        if (message.state === "draft") {
+          found.push({ thread: thread, message: message });
+        }
+      });
+    });
+    return found;
+  }
+
+  function deleteDraft(context) {
+    var remove = function (id) { act("/api/messages/" + id + "/delete"); };
+    if (context.origin) {
+      remove(context.origin.closest("[data-message]").dataset.message);
+      return;
+    }
+    var current = currentThread(context);
+    var ordered = drafts().sort(function (a, b) { return Number(b.thread === current) - Number(a.thread === current); });
+    openChooser("Delete which draft", ordered.map(function (draft) {
+      return { name: "#" + draft.thread.id + " " + draft.message.body, run: function () { remove(draft.message.id); } };
+    }));
+  }
+
+  function clearTask(context) {
+    var clear = function (id) { act("/api/tasks/" + id + "/clear"); };
+    if (context.origin) {
+      clear(context.origin.closest("[data-task]").dataset.task);
+      return;
+    }
+    openChooser("Clear which task", state.data.tasks.map(function (task) {
+      return { name: task.text, run: function () { clear(task.id); } };
+    }));
+  }
+
+  function toggleResolved(context) {
+    state.showResolved = !state.showResolved;
+    state.marker.threads = null;
+    if (!state.showResolved && state.area === "threads" && !state.threadsOpen) {
+      state.area = "page";
+    }
+    var focusWasInPanel = resolvedPanelEl.contains(context.focus);
+    renderAll();
+    if (state.showResolved && !context.origin) {
+      state.area = "threads";
+      state.keyboardUsed = true;
+      applyMarks();
+      focusArea();
+    } else if (!state.showResolved && focusWasInPanel) {
+      $("resolved-toggle").focus();
+    }
+  }
+
+  function needsSession() {
+    return state.data.session.state === "active" ? null : "The review is stopped";
+  }
+
+  function needsThread(context) {
+    return currentThread(context) ? null : "No current thread";
+  }
+
+  /* Every action of the page, each defined once for its button, its keys and the command list.
+     unavailable returns why the command cannot run now, or nothing; popup marks the commands whose
+     keys still work while a popup is open. */
+  var COMMANDS = [
+    { id: "next-item", name: "Next paragraph, card or message", keys: ["n"], run: function () { moveMarker(1); } },
+    { id: "previous-item", name: "Previous paragraph, card or message", keys: ["p"], run: function () { moveMarker(-1); } },
+    { id: "next-section", name: "Next section", keys: ["N"], run: function () { moveSection(1); } },
+    { id: "previous-section", name: "Previous section", keys: ["P"], run: function () { moveSection(-1); } },
+    { id: "scroll-down", name: "Scroll down a line", keys: ["j"], run: function () { scrollByLine(1); } },
+    { id: "scroll-up", name: "Scroll up a line", keys: ["k"], run: function () { scrollByLine(-1); } },
+    { id: "top", name: "Go to the top", keys: ["a"], run: function () { goToEdge(false); } },
+    { id: "bottom", name: "Go to the bottom", keys: ["e"], run: function () { goToEdge(true); } },
+    { id: "next-area", name: "Move to the next area: page, threads, session", keys: ["o"], run: goToNextArea },
+    { id: "act", name: "Act on the marked item: reply, fold or follow its link", keys: ["Enter"], run: actOnMarked },
+    { id: "select", name: "Select from the current paragraph", keys: ["m"], run: startSelection },
+    { id: "cancel", name: "Close or cancel, else leave the text field", keys: ["C-g", "Escape"], popup: true, run: cancel },
+    { id: "comment", name: "Comment on the selection or paragraph", keys: ["c"],
+      unavailable: function (context) { return needsSession() || (commentTarget(context) ? null : "Mark a paragraph first (n)"); },
+      run: function (context) {
+        state.commentFromMarks = selectedItems().length > 0 || !context.highlight;
+        state.selection = commentTarget(context);
+        startComment();
+      } },
+    { id: "comment-highlighted", name: "Comment on the highlighted text", keys: ["C-o"],
+      unavailable: function () { return commentButton.hidden || state.composing ? "No text is highlighted" : null; },
+      run: function () {
+        state.commentFromMarks = false;
+        startComment();
+      } },
+    { id: "write-general", name: "Write a general message", keys: [], unavailable: needsSession,
+      run: function () {
+        state.showResolved = false;
+        setThreadsOpen(true);
+        renderAll();
+        threadsEl.querySelector('[data-key="general"]').focus();
+      } },
+    { id: "save-draft", name: "Save the draft being typed", keys: ["C-Enter"], popup: true,
+      unavailable: function (context) {
+        var field = draftField(context);
+        return needsSession() || (field && field.value.trim() ? null : "No draft is being typed");
+      },
+      run: saveDraft },
+    { id: "cancel-comment", name: "Cancel the new comment", keys: [],
+      unavailable: function () { return state.composing ? null : "No new comment is open"; },
+      run: cancelComment },
+    { id: "send", name: "Send comments", keys: ["C-c C-c", "C-S-Enter"], popup: true,
+      unavailable: function (context) {
+        var typed = context.field && context.field.value.trim();
+        return needsSession() || (typed || state.data.draft_count ? null : "No drafts to send");
+      },
+      run: sendComments },
+    { id: "delete-draft", name: "Delete a draft", keys: [],
+      unavailable: function () { return drafts().length ? null : "There are no drafts"; },
+      run: deleteDraft },
+    { id: "resolve-thread", name: "Resolve or reopen the current thread", keys: [],
+      unavailable: function (context) { return needsSession() || needsThread(context); },
+      run: function (context) {
+        var thread = currentThread(context);
+        act("/api/threads/" + thread.id + (thread.status === "resolved" ? "/reopen" : "/resolve"));
+      } },
+    { id: "show-thread", name: "Show the current thread's text in the page", keys: [], unavailable: needsThread,
+      run: function (context) { showInDocument(currentThread(context)); } },
+    { id: "next-thread", name: "Next comment thread", keys: ["]"], run: function () { stepThread(1); } },
+    { id: "previous-thread", name: "Previous comment thread", keys: ["["], run: function () { stepThread(-1); } },
+    { id: "thread-viewer", name: "Open the thread viewer or step to the next thread", keys: ["C-l"], popup: true, run: stepViewer },
+    { id: "resolved", name: "Show or hide resolved threads", keys: [], run: toggleResolved },
+    { id: "toggle-threads", name: "Show or hide the comment threads", keys: ["d"], run: function () { setThreadsOpen(!state.threadsOpen); } },
+    { id: "reset-threads-width", name: "Reset the comment column width", keys: [], run: resetThreadsWidth },
+    { id: "toggle-contents", name: "Show or hide contents", keys: ["t"], run: function () { setTocOpen(!tocOpen); } },
+    { id: "show-changes", name: "Show or hide changes", keys: [],
+      run: function () {
+        state.showChanges = !state.showChanges;
+        state.marker.page = null;
+        state.selectionAnchor = null;
+        renderAll();
+      } },
+    { id: "removed-words", name: "Show or hide removed words", keys: [],
+      unavailable: function () { return state.showChanges ? null : "Changes are not shown"; },
+      run: function () { $("show-removed").click(); } },
+    { id: "fold-box", name: "Fold or unfold the current box", keys: [],
+      unavailable: function (context) { return targetIn(context, ".status-box") ? null : "No current box"; },
+      run: function (context) {
+        toggleStatusBox(targetIn(context, ".status-box"));
+        applyMarks();
+      } },
+    { id: "dismiss-item", name: "Dismiss the current item", keys: [],
+      unavailable: function (context) { return targetIn(context, ".status-item") ? needsSession() : "No current item"; },
+      run: function (context) { dismissStatusItem(targetIn(context, ".status-item")); } },
+    { id: "code-mode", name: "Comment on the current code block, or finish", keys: [],
+      unavailable: function (context) { return targetIn(context, ".code-block") ? null : "No current code block"; },
+      run: function (context) { toggleCodeBlock(targetIn(context, ".code-block")); } },
+    { id: "clear-task", name: "Clear a task", keys: [],
+      unavailable: function () { return (state.data.tasks || []).length ? null : "There are no tasks"; },
+      run: clearTask },
+    { id: "clear-done", name: "Clear done tasks", keys: [],
+      unavailable: function () {
+        return (state.data.tasks || []).some(function (task) { return task.state === "done"; }) ? null : "No task is done";
+      },
+      run: function () { act("/api/tasks/clear-done"); } },
+    { id: "sessions", name: "Open the session picker", keys: ["b", "C-x C-b"], popup: true,
+      run: function (context) {
+        if (!picker.open) {
+          openPicker();
+        } else if (context.origin === pickerToggleEl) {
+          dismissPicker();
+        } else {
+          pickerFilterEl.focus();
+        }
+      } },
+    { id: "rename", name: "Rename the session", keys: [], run: startRename },
+    { id: "copy-session-id", name: "Copy the session ID", keys: [],
+      unavailable: function () { return claudeSessionId ? null : "There is no session ID"; },
+      run: function (context) { copyText(claudeSessionId, context.origin); } },
+    { id: "commit", name: "Commit the file", keys: [],
+      unavailable: function () { return needsSession() || (state.data.file.ok ? null : "The file cannot be read"); },
+      run: function () { act("/api/commit", { sha: state.data.file.sha }); } },
+    { id: "stop", name: "Stop the review", keys: [], unavailable: needsSession,
+      run: function () {
+        if (window.confirm("Stop the review? The agent is told the review is over and no more changes are accepted.")) {
+          act("/api/stop");
+        }
+      } },
+    { id: "recycle", name: "Recycle the Claude Code session", keys: [],
+      unavailable: function () {
+        if (!recycleButtonEl.hidden) {
+          return null;
+        }
+        return recycleSession.recycle ? "A handover is in progress" : "No session can be recycled";
+      },
+      run: function () {
+        if (window.confirm("Recycle this session? Claude writes a handover, this session ends and a fresh one continues from it.")) {
+          act("/api/recycle");
+        }
+      } },
+    { id: "cancel-recycle", name: "Cancel the recycle", keys: [],
+      unavailable: function () {
+        return recycleStatusEl.querySelector('[data-command="cancel-recycle"]') ? null : "No recycle to cancel";
+      },
+      run: function () {
+        post("/api/recycle/cancel").catch(function (error) { updateBanner({ actionError: error.message }); });
+      } },
+    { id: "copy-recycle", name: "Copy the recycle command", keys: [],
+      unavailable: function () { return recycleCommand(recycleSession) ? null : "There is no command to copy"; },
+      run: function (context) { copyText(recycleCommand(recycleSession), context.origin); } },
+    { id: "session-panel", name: "Collapse or expand the session panel", keys: [],
+      unavailable: function () { return sessionPanelEl.hidden ? "There is no session panel" : null; },
+      run: function () {
+        toggleSession();
+        state.area = currentArea();
+        applyMarks();
+      } },
+    { id: "agents", name: "Show or hide sub-agents", keys: [],
+      unavailable: function () { return agentsToggleEl.hidden ? "There is no session to list them from" : null; },
+      run: function () { setAgentsModalOpen(agentsModalEl.hidden); } },
+    { id: "commands", name: "Show the commands", keys: ["x", "M-x"], popup: true,
+      run: function (context) {
+        openChooser("Command", COMMANDS.map(function (command) {
+          return {
+            command: command.id,
+            name: command.name,
+            key: showKeys(command),
+            reason: command.unavailable ? command.unavailable(context) : null,
+            run: function () {
+              var fresh = commandContext();
+              fresh.highlight = context.highlight;
+              runCommand(command.id, fresh);
+            },
+          };
+        }));
+      } },
+    { id: "keys", name: "Show all the keys", keys: ["?"], popup: true, run: openKeys },
+  ];
+
+  function commandById(id) {
+    return COMMANDS.filter(function (command) { return command.id === id; })[0];
+  }
+
+  function runCommand(id, context) {
+    if (!state.data) {
+      return;
+    }
+    var command = commandById(id);
+    var from = context || commandContext();
+    var reason = command.unavailable && command.unavailable(from);
+    if (reason) {
+      showKeyStatus(reason, 3000);
+      return;
+    }
+    command.run(from);
+  }
+
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest && event.target.closest("button[data-command]");
+    if (button) {
+      runCommand(button.dataset.command, commandContext(button));
+    }
+  });
+
+  /* ---- keys --------------------------------------------------------------------- */
+
+  var PREFIX_MILLISECONDS = 2000;
+  var CONTROLS = "button, a[href], input, textarea, select, summary, [role=button], [role=separator]";
+  var pendingPrefix = null;
+  var prefixTimer = null;
+
+  function setPendingPrefix(prefix) {
+    clearTimeout(prefixTimer);
+    pendingPrefix = prefix;
+    showKeyStatus(prefix ? prefix + " …" : "", PREFIX_MILLISECONDS);
+    if (prefix) {
+      prefixTimer = setTimeout(function () { setPendingPrefix(null); }, PREFIX_MILLISECONDS);
+    }
+  }
+
+  /* Capturing on the window, so a bound key is handled once and reaches nothing else. */
+  window.addEventListener("keydown", function (event) {
+    if (!state.data) {
+      return;
+    }
+    var popup = openPopups()[0];
+    if (popup && event.key === "Tab") {
+      keepTabInside(popup.element, event);
+      return;
+    }
+    var stroke = Segments.keyStroke(event);
+    if (!stroke) {
+      if (pendingPrefix && event.metaKey && event.key !== "Meta") {
+        setPendingPrefix(null);
+      }
+      return;
+    }
+    var focus = document.activeElement;
+    var typing = isTextEntryTarget(focus) && !(stroke === "C-l" && viewerEl.contains(focus));
+    var prefix = pendingPrefix;
+    if (prefix) {
+      setPendingPrefix(null);
+    }
+    var match = Segments.matchKey(COMMANDS, prefix, stroke, typing);
+    if (!match) {
+      if (prefix && (!typing || /^C-|^Escape$/.test(stroke))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (match.id && ((popup && !commandById(match.id).popup) || (match.id === "act" && focus.closest(CONTROLS)))) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (match.prefix) {
+      setPendingPrefix(match.prefix);
+    } else {
+      runCommand(match.id);
+    }
+  }, true);
+
+  state.threadsOpen = loadThreadsOpen();
+  setThreadsOpen(state.threadsOpen);
 })();

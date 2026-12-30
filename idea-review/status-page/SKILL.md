@@ -25,7 +25,7 @@ Write `<session name>` as a short name for what the session is about; the page s
 
 If this session was started by `claudes-from` (its first message says it continues an earlier session) and the page exists, reuse the page as is: keep the title, sections and tasks, read the handover note at the top of `Right now` and carry on from it, and rewrite the note once you are past it.
 
-## 2. Start the server
+## 2. Start `serve`
 
 First find this session's log. Among the files in `~/.claude/hooks/.status-page-sessions/`, take the marker (JSON) whose `cwd` equals the current directory, the most recently modified if several, and read its `transcript_path` as `TRANSCRIPT`. If no marker matches or the log file does not exist, start without it and tell the user the session panel will not appear.
 
@@ -60,7 +60,7 @@ Decide what the comment asks:
 - A change to the work: make the change in the work itself, then `IR reply --root ROOT --file STATUS.md THREAD_ID 'what you did'`.
 - A question or disagreement: if the answer is short, reply in the thread with it; if it is substantial, write it on the page and reply with a pointer to it. Change nothing unless warranted.
 - An answer to a numbered question under `Needs your input`: remove that question from `Needs your input`, act on the answer, and set its task back to `open` (section 5).
-- A general comment whose body is `Dismissed: <heading>`: the user dismissed that item under `Right now`. Delete that `###` item from the page and reply in one line that it is removed. Do not dismiss items yourself.
+- A general comment whose body is `Dismissed: <heading>`: the user dismissed that item under `Right now`. Delete that `###` item from the page and reply in one line that it is removed; your reply closes the thread by itself, unless the user wrote anything else in it. Do not dismiss items yourself.
 
 Never resolve, reopen, send, commit, or stop for the human; those are their actions in the browser.
 
@@ -84,11 +84,11 @@ Do this on a `recycle` event, in order:
 2. Write a short handover note at the top of `Right now`: what is in progress and what comes next.
 3. Answer every pending comment (step 4).
 4. Run `IR recycle-ready --root ROOT --file STATUS.md`. Its output has `session_id` and `claudec`.
-5. If `claudec` is true, stop the server background task and every listener (`wait`) background task you started (TaskStop), then end the turn with one line saying the session is being recycled. The wrapper ends this session and starts the continuing one by itself.
-6. If `claudec` is false, leave the server running so the page can show the command, stop only the listener tasks, and end the turn with one line telling the user to quit Claude and run `claudes-from SESSION_ID` (the `session_id` from step 4) in a terminal in this folder.
+5. If `claudec` is true, stop the `serve` background task and every listener (`wait`) background task you started (TaskStop), then end the turn with one line saying the session is being recycled. The wrapper ends this session and starts the continuing one by itself.
+6. If `claudec` is false, leave the `serve` task running so the page can show the command, stop only the listener tasks, and end the turn with one line telling the user to quit Claude and run `claudes-from SESSION_ID` (the `session_id` from step 4) in a terminal in this folder.
 
 Do not start another wait after a recycle.
 
 ## 7. Finish
 
-When the user presses **Stop**, stop the server background task you started (TaskStop) and give a short summary.
+When the user presses **Stop**, stop the `serve` background task you started (TaskStop) and give a short summary.

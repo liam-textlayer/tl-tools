@@ -5,6 +5,8 @@ A ReviewService couples one reviewed file with its own database. It composes thr
 """
 
 import json
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -13,7 +15,7 @@ from . import anchors
 from .diffing import word_diff
 from .errors import ReviewError
 from .files import read_review_file
-from .store import ReviewStore, reviewed_files, validate_message
+from .store import ReviewStore, database_path, reviewed_files, validate_message
 
 POLL_SECONDS = 0.2
 MAX_WAIT_SECONDS = 3600
@@ -134,8 +136,11 @@ class ReviewService:
     def agent_reply(self, thread_id, message):
         validate_message(message)
         self._require_active()
-        message_id = self.store.add_message(thread_id, "agent", message)
-        return {"thread_id": thread_id, "message_id": message_id}
+        message_id, resolved = self.store.add_agent_reply(thread_id, message)
+        result = {"thread_id": thread_id, "message_id": message_id}
+        if resolved:
+            result["resolved"] = True
+        return result
 
     def agent_new_thread(self, first_line, last_line, message):
         """Start a thread on an inclusive 1-based line range of the session's file."""
@@ -322,6 +327,35 @@ class ReviewService:
 
     def stop(self):
         return {"event": self.store.stop_session()}
+
+
+def _leading_title(content):
+    """The text of the level-1 heading on the first non-blank line, or None."""
+    first = next((line for line in content.split("\n") if line.strip()), "")
+    match = re.match(r"# +(\S.*)$", first)
+    return match.group(1).strip() if match else None
+
+
+def summarise_page(root, file):
+    """Return (session name, whether any task needs input) for a reviewed file, without creating anything.
+
+    The name is the manual one, else the file's leading heading, else the file path. A database
+    that cannot be read gives the file path and False.
+    """
+    try:
+        name, needs_input = None, False
+        if os.path.exists(database_path(root, file)):
+            store = ReviewStore(root, file)
+            name = store.session()["name"]
+            needs_input = any(task["state"] == "needs_input" for task in store.tasks())
+    except (ReviewError, sqlite3.Error, OSError):
+        return file, False
+    if name is None:
+        try:
+            name = _leading_title(read_review_file(root, file)[0])
+        except (ReviewError, OSError):
+            pass
+    return name or file, needs_input
 
 
 def list_threads_in_all_files(root, status):

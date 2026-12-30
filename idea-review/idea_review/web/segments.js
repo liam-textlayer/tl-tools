@@ -1,5 +1,6 @@
-/* Pure helpers that cut the document into lines and styled pieces. All offsets are UTF-16 code
-   units of the file content, which is what the browser and the server both use. */
+/* Pure helpers of the review page: cutting the document into lines and styled pieces, naming and
+   matching keys, and filtering lists. All offsets are UTF-16 code units of the file content, which is
+   what the browser and the server both use. */
 (function (root) {
   "use strict";
 
@@ -155,12 +156,75 @@
     return null;
   }
 
-  /** What an Enter key press asks for: "send-all" for Ctrl+Shift+Enter, "save-draft" for Ctrl+Enter, otherwise null. */
-  function enterKeyAction(event) {
-    if (event.key !== "Enter" || !event.ctrlKey) {
+  var MODIFIER_KEYS = ["Control", "Shift", "Alt", "Meta", "CapsLock", "AltGraph"];
+
+  /** The name of a key press in Emacs style ("n", "N", "C-x", "M-x", "C-S-Enter", "Escape"), or null
+      for a press that is left to the browser: a lone modifier, a Cmd combination or text composition. */
+  function keyStroke(event) {
+    if (event.metaKey || event.isComposing || MODIFIER_KEYS.indexOf(event.key) !== -1) {
       return null;
     }
-    return event.shiftKey ? "send-all" : "save-draft";
+    var physical = /^Key([A-Z])$/.exec(event.code || "");
+    var key = event.key;
+    // Option changes the reported character, so the physical key names the letter.
+    if (event.altKey && physical) {
+      key = physical[1].toLowerCase();
+    } else if (event.ctrlKey && key.length === 1) {
+      key = key.toLowerCase();
+    }
+    var shift = event.shiftKey && (key.length > 1 || event.ctrlKey || event.altKey);
+    return (event.ctrlKey ? "C-" : "") + (event.altKey ? "M-" : "") + (shift ? "S-" : "") + key;
+  }
+
+  var TYPING_SEQUENCES = ["C-c C-c", "C-x C-b", "C-g", "M-x", "Escape", "C-Enter", "C-S-Enter"];
+
+  /** What a key press asks for. bindings lists {id, keys}, where a key is one stroke or two separated by
+      a space; prefix is the first stroke already pressed or null; typing is true in a text field, where
+      only the sequences in TYPING_SEQUENCES act. Returns {id} for a complete sequence, {prefix} when a
+      second stroke is awaited, or null when nothing is bound. */
+  function matchKey(bindings, prefix, stroke, typing) {
+    var sequence = prefix ? prefix + " " + stroke : stroke;
+    var usable = function (key) { return !typing || TYPING_SEQUENCES.indexOf(key) !== -1; };
+    for (var index = 0; index < bindings.length; index++) {
+      var keys = bindings[index].keys;
+      if (keys.indexOf(sequence) !== -1 && usable(sequence)) {
+        return { id: bindings[index].id };
+      }
+    }
+    var awaited = !prefix && bindings.some(function (binding) {
+      return binding.keys.some(function (key) { return key.indexOf(sequence + " ") === 0 && usable(key); });
+    });
+    return awaited ? { prefix: sequence } : null;
+  }
+
+  /** The items whose text holds every space-separated word of the query, ignoring case. */
+  function filterByQuery(items, query, textOf) {
+    var words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return items.filter(function (item) {
+      var text = textOf(item).toLowerCase();
+      return words.every(function (word) { return text.indexOf(word) !== -1; });
+    });
+  }
+
+  /** The index one step from current in a list of the given length, stopping at both ends; with no
+      current item (-1) a step starts at the first one. */
+  function stepIndex(current, step, length) {
+    if (current < 0) {
+      return length ? 0 : -1;
+    }
+    return Math.max(0, Math.min(length - 1, current + step));
+  }
+
+  /** Where a remembered {signature, index} is now among the signatures of a redrawn list: the equal
+      signature nearest the old index, else the old index limited to the list; -1 for an empty list. */
+  function findRemembered(signatures, remembered) {
+    var best = -1;
+    signatures.forEach(function (signature, index) {
+      if (signature === remembered.signature && (best < 0 || Math.abs(index - remembered.index) < Math.abs(best - remembered.index))) {
+        best = index;
+      }
+    });
+    return best >= 0 ? best : Math.min(remembered.index, signatures.length - 1);
   }
 
   /** The text of the document's leading level-1 heading (first non-blank line), or null when the document does not start with one. */
@@ -181,7 +245,49 @@
     return manualName || heading || fileName;
   }
 
-  var api = { displayName: displayName, leadingTitle: leadingTitle, enterKeyAction: enterKeyAction, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
+  /** The pages in picker order: live ones first, then ended ones, the latest joined first within each. */
+  function orderPages(pages) {
+    return pages.slice().sort(function (first, second) {
+      return Number(second.live) - Number(first.live) || second.joined - first.joined;
+    });
+  }
+
+  /** The folder with a leading home directory written as "~". */
+  function shortenHome(folder, home) {
+    if (home && (folder === home || folder.indexOf(home + "/") === 0)) {
+      return "~" + folder.slice(home.length);
+    }
+    return folder;
+  }
+
+  var STOPPED_MESSAGE = "This review is stopped. Run serve again with --resume to accept changes again.";
+  var ENDED_MESSAGE = "This Claude session has ended. You can still write comments, but Claude will only see them if a session picks this page up again.";
+
+  /** What the banner shows as {lines, error}. An unreachable server hides everything else; otherwise a
+      failed action is listed above the one status that applies, stopped before ended. */
+  function bannerContent(conditions) {
+    if (conditions.unreachable) {
+      return { lines: [conditions.unreachable], error: true };
+    }
+    var lines = conditions.actionError ? [conditions.actionError] : [];
+    if (conditions.stopped) {
+      lines.push(STOPPED_MESSAGE);
+    } else if (conditions.ended) {
+      lines.push(ENDED_MESSAGE);
+    }
+    return { lines: lines, error: Boolean(conditions.actionError) };
+  }
+
+  /** Whether any typed text would be lost by leaving. texts maps "new", "general" and "reply:<thread id>"
+      to what is typed there; text for a thread that no longer exists does not count. */
+  function hasUnsavedText(texts, threadIds) {
+    return Object.keys(texts).some(function (key) {
+      var reply = /^reply:(\d+)$/.exec(key);
+      return texts[key].trim() !== "" && (!reply || threadIds.indexOf(Number(reply[1])) !== -1);
+    });
+  }
+
+  var api = { orderPages: orderPages, shortenHome: shortenHome, bannerContent: bannerContent, hasUnsavedText: hasUnsavedText, displayName: displayName, leadingTitle: leadingTitle, keyStroke: keyStroke, matchKey: matchKey, filterByQuery: filterByQuery, stepIndex: stepIndex, findRemembered: findRemembered, claudeStatusLabel: claudeStatusLabel, clampSize: clampSize, parseLineFragment: parseLineFragment, splitLines: splitLines, changesFromSegments: changesFromSegments, markUnitsChanged: markUnitsChanged, buildPieces: buildPieces, splitThreads: splitThreads };
   if (typeof module !== "undefined") {
     module.exports = api;
   } else {

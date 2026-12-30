@@ -1,10 +1,9 @@
 """Handing a Claude Code session over from the browser: the recycle request, its ready state, the
-session route's report of it, the remembered server port and the upgrade of older databases."""
+session route's report of it and the upgrade of older databases."""
 
 import http.client
 import json
 import os
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -32,7 +31,7 @@ class RecycleTests(ReviewTestCase):
         if body is not None:
             raw = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        connection.request(method, path, body=raw, headers=headers)
+        connection.request(method, "/s/%s%s" % (self.server.page_id, path), body=raw, headers=headers)
         response = connection.getresponse()
         data = json.loads(response.read())
         connection.close()
@@ -71,7 +70,7 @@ class RecycleTests(ReviewTestCase):
         server = self.start_server()
         connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
         host = "127.0.0.1:%d" % server.server_address[1]
-        connection.request("POST", "/_idea-review/api/recycle?doc=" + self.file_name, body=b"{}",
+        connection.request("POST", "/s/%s/_idea-review/api/recycle?doc=%s" % (server.page_id, self.file_name), body=b"{}",
                            headers={"Host": host, "Origin": "http://" + host, "Content-Type": "application/json"})
         response = connection.getresponse()
         self.assertEqual(response.status, 409)
@@ -127,44 +126,3 @@ class RecycleTests(ReviewTestCase):
         self.assertGreater(event["id"], rows[0][0])
         kinds = [e["type"] for e in ReviewStore(self.root, self.file_name).events_after(0)]
         self.assertEqual(kinds, ["commit", "recycle"])
-
-
-class RememberedPortTests(ReviewTestCase):
-    def serve(self):
-        process = subprocess.Popen(
-            [sys.executable, "-I", LAUNCHER, "serve", self.file_name, "--root", self.root],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        )
-        self.addCleanup(process.wait)
-        self.addCleanup(process.kill)
-        self.addCleanup(process.stdout.close)
-        return int(json.loads(process.stdout.readline())["url"].rstrip("/").rsplit(":", 1)[1])
-
-    @staticmethod
-    def free_port():
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            return probe.getsockname()[1]
-
-    def remember(self, port):
-        os.makedirs(os.path.join(self.root, ".idea-review"), exist_ok=True)
-        with open(os.path.join(self.root, ".idea-review", "port"), "w") as handle:
-            handle.write(str(port))
-
-    def test_serve_reuses_the_remembered_port_when_it_is_free(self):
-        port = self.free_port()
-        self.remember(port)
-        self.assertEqual(self.serve(), port)
-
-    def test_serve_records_the_port_it_used(self):
-        port = self.serve()
-        with open(os.path.join(self.root, ".idea-review", "port")) as handle:
-            self.assertEqual(int(handle.read()), port)
-
-    def test_serve_takes_another_port_when_the_remembered_one_is_busy(self):
-        with socket.socket() as holder:
-            holder.bind(("127.0.0.1", 0))
-            holder.listen()
-            busy = holder.getsockname()[1]
-            self.remember(busy)
-            self.assertNotEqual(self.serve(), busy)
