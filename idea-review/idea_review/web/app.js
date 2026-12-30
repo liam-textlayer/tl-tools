@@ -1092,6 +1092,43 @@
     }
   });
 
+  /* ---- header dropdowns --------------------------------------------------------- */
+
+  /* Puts the panel under its button, right edges aligned as far as the window allows. */
+  function placeUnder(panel, toggle) {
+    var button = toggle.getBoundingClientRect();
+    var left = Math.min(button.right, window.innerWidth - 8) - panel.offsetWidth;
+    var top = button.bottom + 4;
+    panel.style.left = Math.max(8, left) + "px";
+    panel.style.top = top + "px";
+    panel.style.setProperty("--dropdown-top", top + "px");
+  }
+
+  /* Keeps an open dropdown under its button and calls close on a press elsewhere. */
+  function attachDropdown(panel, toggle, close) {
+    /* The press is left to take effect, so it still focuses or selects what it lands on. */
+    document.addEventListener("mousedown", function (event) {
+      if (!panel.hidden && event.target !== toggle && !panel.contains(event.target)) {
+        close();
+      }
+    });
+
+    /* A click inside an embedded frame reaches this page only as the window losing focus to it. */
+    window.addEventListener("blur", function () {
+      setTimeout(function () {
+        if (!panel.hidden && document.activeElement && document.activeElement.tagName === "IFRAME") {
+          close();
+        }
+      }, 0);
+    });
+
+    window.addEventListener("resize", function () {
+      if (!panel.hidden) {
+        placeUnder(panel, toggle);
+      }
+    });
+  }
+
   /* ---- session picker ----------------------------------------------------------- */
 
   var pickerToggleEl = $("sessions-toggle");
@@ -1212,13 +1249,6 @@
       });
   }
 
-  function placePicker() {
-    var button = pickerToggleEl.getBoundingClientRect();
-    var left = Math.min(button.right, window.innerWidth - 8) - pickerEl.offsetWidth;
-    pickerEl.style.left = Math.max(8, left) + "px";
-    pickerEl.style.top = button.bottom + 4 + "px";
-  }
-
   function openPicker() {
     picker.restoreFocus = rememberFocus(document.activeElement);
     picker.open = true;
@@ -1229,7 +1259,7 @@
     showPickerMessage("Loading…", false);
     pickerEl.hidden = false;
     pickerToggleEl.setAttribute("aria-expanded", "true");
-    placePicker();
+    placeUnder(pickerEl, pickerToggleEl);
     pickerFilterEl.focus();
     loadPicker(picker.generation);
   }
@@ -1268,28 +1298,7 @@
     }
   });
 
-  /* A press elsewhere only closes the picker, so it still focuses or selects what it lands on. */
-  document.addEventListener("mousedown", function (event) {
-    if (picker.open && event.target !== pickerToggleEl && !pickerEl.contains(event.target)) {
-      closePicker();
-    }
-  });
-
-  /* A click inside an embedded frame reaches this page only as the window losing focus to it. */
-  window.addEventListener("blur", function () {
-    setTimeout(function () {
-      if (picker.open && document.activeElement && document.activeElement.tagName === "IFRAME") {
-        closePicker();
-      }
-    }, 0);
-  });
-
-  window.addEventListener("resize", function () {
-    if (picker.open) {
-      placePicker();
-    }
-  });
-
+  attachDropdown(pickerEl, pickerToggleEl, closePicker);
   window.addEventListener("pagehide", closePicker);
 
   /* ---- keyboard thread viewer ------------------------------------------------- */
@@ -2473,6 +2482,7 @@
   var chooserFilterEl = $("chooser-filter");
   var chooserListEl = $("chooser-list");
   var keysEl = $("keys-panel");
+  var keysToggleEl = $("keys-toggle");
   var chooser = { entries: [], shown: [], index: 0, restoreFocus: null };
   var restoreKeysFocus = null;
 
@@ -2598,19 +2608,22 @@
       return el("tr", {}, el("th", { text: row[0] }), el("td", { text: row[1] }));
     })))));
     keysEl.hidden = false;
+    keysToggleEl.setAttribute("aria-expanded", "true");
+    placeUnder(keysEl, keysToggleEl);
     $("keys-dialog").focus();
   }
 
-  function closeKeys() {
+  function hideKeys() {
     keysEl.hidden = true;
+    keysToggleEl.setAttribute("aria-expanded", "false");
+  }
+
+  function closeKeys() {
+    hideKeys();
     restoreKeysFocus();
   }
 
-  keysEl.addEventListener("click", function (event) {
-    if (event.target === keysEl) {
-      closeKeys();
-    }
-  });
+  attachDropdown(keysEl, keysToggleEl, hideKeys);
 
   /* ---- commands ----------------------------------------------------------------- */
 
@@ -3014,7 +3027,16 @@
           };
         }));
       } },
-    { id: "keys", name: "Show all the keys", keys: ["?"], popup: true, run: openKeys },
+    { id: "keys", name: "Show all the keys", keys: ["?"], popup: true,
+      run: function (context) {
+        if (keysEl.hidden) {
+          openKeys();
+        } else if (context.origin === keysToggleEl) {
+          closeKeys();
+        } else {
+          $("keys-dialog").focus();
+        }
+      } },
   ];
 
   function commandById(id) {

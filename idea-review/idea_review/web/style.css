@@ -303,10 +303,9 @@ main.threads-closed > #threads, main.threads-closed > #threads-resizer { display
 .key-selected { background: var(--selection); color: var(--strong); }
 #sessions-list a.key-current { background: var(--selection); color: var(--strong); outline: none; }
 .filter { width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); color: var(--text); font: inherit; }
-#chooser, #keys-panel { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; background: var(--backdrop); }
-#chooser[hidden], #keys-panel[hidden] { display: none; }
-#chooser-dialog, #keys-dialog { width: min(640px, 94vw); max-height: 75vh; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; }
-#chooser-dialog { padding: 6px; }
+#chooser { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; background: var(--backdrop); }
+#chooser[hidden] { display: none; }
+#chooser-dialog { width: min(640px, 94vw); max-height: 75vh; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 6px; }
 #chooser-list { list-style: none; margin: 6px 0 0; padding: 0; overflow-y: auto; }
 #chooser-list li { display: flex; gap: 12px; padding: 3px 8px; border: 1px dashed transparent; border-radius: 3px; cursor: pointer; font-size: 13px; }
 #chooser-list li[aria-disabled="true"] { border-color: var(--line); cursor: not-allowed; }
@@ -314,8 +313,9 @@ main.threads-closed > #threads, main.threads-closed > #threads-resizer { display
 #chooser-list .entry-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #keys-dialog .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 .filter::placeholder { color: var(--text); opacity: 1; }
-#keys-panel { padding-top: 3vh; }
-#keys-dialog { max-height: 94vh; outline: none; }
+#keys-panel { position: fixed; z-index: 60; width: min(640px, calc(100vw - 16px)); max-height: calc(100vh - var(--dropdown-top) - 8px); display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+#keys-panel[hidden] { display: none; }
+#keys-dialog { min-height: 0; display: flex; flex-direction: column; outline: none; }
 #keys-body { overflow-y: auto; padding: 6px 12px; font-size: 13px; }
 #keys-body table { width: 100%; border-collapse: collapse; }
 #keys-body th, #keys-body td { padding: 2px 8px 2px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }

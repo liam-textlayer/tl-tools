@@ -50,6 +50,9 @@ keys move through the list and Esc closes it. Leaving a page with typed, unsaved
 page is ended, a banner says so; you can still comment, and the banner goes away when a `serve` for its
 folder joins again.
 
+The **Keys** button beside it, or the `?` key, lists all the keys in a dropdown under the button; Esc, the
+button, **Close** or a click elsewhere closes it.
+
 A file's session (and its database) is created the first time its page is opened.
 Paths that leave the root, point into `.idea-review/`, are not `.md` files or do not exist get a 403 or
 404 page, as does an unknown id. The app's own assets live under `/_idea-review/` and each page's API under

@@ -25,6 +25,7 @@
     <button id="agents-toggle" data-command="agents" type="button" aria-haspopup="dialog" aria-controls="agents-modal" hidden>Agents (0)</button>
     <button id="resolved-toggle" data-command="resolved" type="button" aria-label="Resolved threads" aria-expanded="false" aria-controls="resolved-panel">☰ 0</button>
     <button id="sessions-toggle" data-command="sessions" type="button" aria-expanded="false" aria-controls="sessions-panel" title="Switch to another review page">Sessions</button>
+    <button id="keys-toggle" data-command="keys" type="button" aria-expanded="false" aria-controls="keys-panel" title="Show all the keys (?)">Keys</button>
   </div>
   <div class="actions">
     <button id="send" data-command="send" type="button" class="primary" title="Send all drafts (Ctrl+Shift+Enter)" disabled>Send</button>
@@ -56,7 +57,7 @@
     <ul id="chooser-list" role="listbox"></ul>
   </div>
 </div>
-<div id="keys-panel" role="dialog" aria-modal="true" aria-label="Keys" hidden>
+<div id="keys-panel" role="dialog" aria-label="Keys" hidden>
   <div id="keys-dialog" tabindex="-1">
     <div class="panel-head"><strong>Keys</strong><button id="keys-close" data-command="cancel" type="button" aria-label="Close">Close</button></div>
     <div id="keys-body"></div>
