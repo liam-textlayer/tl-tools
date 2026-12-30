@@ -21,11 +21,20 @@ temporary worktrees on temporary branches, removed at the end (step 8).
 
 ## 0. Check Codeflow is installed
 
-Codeflow is installed globally by tl-tools' `./install` and is never added to the reviewed
-project's dependencies. Define `CF=~/.local/share/tl-tools/codeflow`. If `codeflow` is not
-on PATH or `$CF` does not exist, stop and tell the user to run tl-tools' `./install`.
-Every pytest run below is `uv run --with "$CF" --with pytest pytest ...`, which loads Codeflow's pytest
-plugin (and pytest, if the project lacks it) into the project's environment for that run only.
+tl-tools' `./install` puts a Codeflow checkout on this machine. It is never installed into
+any environment or added to the reviewed project's dependencies: it runs from its folder,
+with `PYTHONPATH=$CF/src`, as `python -m codeflow`, and its pytest plugin loads with
+`python -m pytest -p codeflow.plugin`.
+
+```
+CF=~/.local/share/tl-tools/codeflow
+ls $CF/src/codeflow
+```
+
+If that folder does not exist, stop and tell the user to run tl-tools' `./install`.
+
+Shell variables may not survive from one command to the next, so each block below sets the
+ones it uses. Fill in the `<...>` placeholders.
 
 ## 1. Identify the PR and read it
 
@@ -50,14 +59,47 @@ entry point and adapt it in step 4.
 
 ## 3. Base worktree and scenarios
 
-Choose a temp location outside the repo (e.g. `WT=$(mktemp -d)`) and create the base worktree:
+Create a temp location outside the repo, note the path it prints (`<WT>` below), and create the
+base worktree in it:
 
 ```
+WT=$(mktemp -d)
+echo $WT
 git worktree add -b codeflow-review/<ID>-base $WT/base origin/<base>
 ```
 
-Requires Python >= 3.11 and a uv project. If the project pins an older Python or does not
-use uv/pyproject.toml, report that and stop.
+Choose a Python interpreter (`<python>` below) that is >= 3.11 and satisfies the project's
+`requires-python`. If there is none, report that and stop.
+
+Give the worktree a virtual environment of its own. Keep it in `$WT`, outside the worktrees,
+because Codeflow stashes untracked files in the repo it is given.
+
+If the worktree has a `uv.lock` and `command -v uv` finds uv, fill the environment with uv,
+which installs the locked versions and leaves the lock file unmodified. If uv fails, report
+the error and stop; do not fall back to pip.
+
+```
+WT=<WT>
+cd $WT/base && UV_PROJECT_ENVIRONMENT=$WT/base-env uv sync --frozen --python <python> --extra <test extra> --group <test group>
+$WT/base-env/bin/python -m pytest --version || uv pip install --python $WT/base-env/bin/python pytest
+```
+
+Otherwise use venv and pip:
+
+```
+WT=<WT>
+<python> -m venv $WT/base-env
+$WT/base-env/bin/python -m pip install --upgrade pip
+cd $WT/base && $WT/base-env/bin/python -m pip install -e '.[<test extras>]' --group <test group> -r <test requirements file> pytest
+```
+
+Take the test dependencies from whatever the project declares (extras, dependency groups,
+requirements files) and drop the arguments that do not apply. With uv, install a test
+requirements file with `uv pip install --python <environment>/bin/python -r <file>`.
+
+On the pip route, if the project cannot be installed, report the error and stop. pip does not
+read other tools' lock files, so installed versions can differ from the locked ones; if the
+project has a lock file, the review must say so.
 
 Write the scenario file (e.g. `tests/test_codeflow_scenarios.py`):
 
@@ -69,20 +111,54 @@ def test_customer_checks_out_a_large_order():
     ...  # call the real entry point with realistic data, assert the outcome
 ```
 
-Run it with `uv run --with "$CF" --with pytest pytest <file>` in the base worktree until it passes (ignore
-the `VIRTUAL_ENV ... does not match` warning). Then commit only the scenario file
-(`git add <scenario file>`; never `git add -A` and never pyproject.toml or uv.lock, to keep
-`.venv`, caches and dependency changes out) with `git commit`.
+Run it in the base worktree until it passes:
+
+```
+CF=~/.local/share/tl-tools/codeflow
+WT=<WT>
+cd $WT/base && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$CF/src $WT/base-env/bin/python -m pytest -p codeflow.plugin <scenario file>
+```
+
+Then commit only the scenario file (`git add <scenario file>`; never `git add -A` and never
+dependency or lock files, to keep build output, caches and dependency changes out) with
+`git commit`.
 
 ## 4. PR worktree and merge
 
 ```
+WT=<WT>
 git worktree add -b codeflow-review/<ID>-head $WT/head <head commit>
 cd $WT/head && git merge --no-edit codeflow-review/<ID>-base
 ```
 
 This puts the scenario on the PR side. On a merge conflict,
-stop and report it (cleanup, step 8). Run the scenario there with `uv run --with "$CF" --with pytest pytest`. Adjust it
+stop and report it (cleanup, step 8). Create the PR side's environment, with the test
+dependencies the PR declares, choosing between uv and pip as in step 3. With uv:
+
+```
+WT=<WT>
+cd $WT/head && UV_PROJECT_ENVIRONMENT=$WT/head-env uv sync --frozen --python <python> --extra <test extra> --group <test group>
+$WT/head-env/bin/python -m pytest --version || uv pip install --python $WT/head-env/bin/python pytest
+```
+
+With pip:
+
+```
+WT=<WT>
+<python> -m venv $WT/head-env
+$WT/head-env/bin/python -m pip install --upgrade pip
+cd $WT/head && $WT/head-env/bin/python -m pip install -e '.[<test extras>]' --group <test group> -r <test requirements file> pytest
+```
+
+Then run the scenario:
+
+```
+CF=~/.local/share/tl-tools/codeflow
+WT=<WT>
+cd $WT/head && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$CF/src $WT/head-env/bin/python -m pytest -p codeflow.plugin <scenario file>
+```
+
+Adjust the scenario
 only where the PR changed the interfaces it calls, keeping the same story, and commit.
 If a scenario cannot pass on the PR side, keep it anyway when the failure is itself the
 finding, and say so in the review.
@@ -103,7 +179,10 @@ note in the details panel when a node is clicked.
 Run, from the head worktree:
 
 ```
-codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --run-command "uv run --with $CF --with pytest pytest" --notes $REVIEW_DIR/notes.json --out $REVIEW_DIR/codeflow
+CF=~/.local/share/tl-tools/codeflow
+WT=<WT>
+REVIEW_DIR=<repo root>/.codeflow-review/<ID>
+cd $WT/head && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$CF/src $WT/head-env/bin/python -m codeflow diff codeflow-review/<ID>-base codeflow-review/<ID>-head --repo $WT/head --run-command "$WT/head-env/bin/python -m pytest -p codeflow.plugin" --notes $REVIEW_DIR/notes.json --out $REVIEW_DIR/codeflow
 ```
 
 If stderr reports `codeflow: notes matched no node in any scenario: ...`, look up the real
@@ -114,8 +193,8 @@ Facts about Codeflow to respect:
 
 - It runs `git checkout --detach <rev>` inside `--repo` itself (stashing changes first,
   refusing mid-merge), so both revisions must be committed and the worktree clean.
-- It reuses the existing venv without re-syncing, so dependency changes between the two
-  sides are not installed; if the PR changes dependencies, say so in the review.
+- Both sides run in `$WT/head-env`, so the base side runs with the PR's dependencies; if the
+  PR changes dependencies, say so in the review.
 - It writes one self-contained HTML file per scenario, named by the slugified scenario name
   (`customer checks out a large order` -> `customer-checks-out-a-large-order.html`), and
   prints each path on stdout. Exit 0 is success, 1 is failure (stderr says why).
@@ -164,9 +243,11 @@ Write `$REVIEW_DIR/review.md`:
 Once the Codeflow output and `review.md` are written (the HTML is self-contained, so the worktrees are no longer needed), and also on any failure along the way:
 
 ```
+WT=<WT>
 git worktree remove --force $WT/base
 git worktree remove --force $WT/head
 git branch -D codeflow-review/<ID>-base codeflow-review/<ID>-head
+rm -rf "${WT:?}"
 ```
 
 Leave `$REVIEW_DIR` in place. On failure, stop, clean up, and tell the user what failed: not

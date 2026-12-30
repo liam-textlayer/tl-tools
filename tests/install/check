@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Verifies the result of ./install in the current user's home directory.
 
-Usage: check plain|sidecar. Expected sets are derived from the repo's folders
-and from install's PI_SKIP_SKILLS. Prints PASS/FAIL per item and exits
-non-zero if any item failed."""
+Usage: check plain|sidecar. Expected values are derived from the repo's folders
+and from install's PI_SKIP_SKILLS and CODEFLOW_COMMIT. Prints PASS/FAIL per item
+and exits non-zero if any item failed."""
 
 import ast
+import os
 import runpy
-import shutil
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -52,12 +51,12 @@ def check_absent(dest: Path, names) -> None:
         report(not (dest / name).exists() and not (dest / name).is_symlink(), f"{dest / name} is absent")
 
 
-def read_pi_skip_skills() -> set:
+def read_install_constant(name: str):
     tree = ast.parse((REPO_ROOT / "install").read_text())
     for node in tree.body:
-        if isinstance(node, ast.Assign) and node.targets[0].id == "PI_SKIP_SKILLS":
-            return set(ast.literal_eval(node.value))
-    raise SystemExit("PI_SKIP_SKILLS not found in install")
+        if isinstance(node, ast.Assign) and node.targets[0].id == name:
+            return ast.literal_eval(node.value)
+    raise SystemExit(f"{name} not found in install")
 
 
 def subdirs(path: Path) -> dict:
@@ -74,7 +73,7 @@ def check_skills() -> None:
     check_links(claude_skills, skills)
     check_links(claude_skills, {"review-file": REPO_ROOT / "idea-review" / "review-file"})
 
-    skip = read_pi_skip_skills()
+    skip = set(read_install_constant("PI_SKIP_SKILLS"))
     pi_skills = HOME / ".pi" / "agent" / "skills"
     check_links(pi_skills, {n: p for n, p in skills.items() if n not in skip})
     check_absent(pi_skills, skip)
@@ -120,15 +119,15 @@ def check_bin(mode: str) -> None:
 def check_codeflow() -> None:
     report(CODEFLOW_CHECKOUT.is_dir(), f"{CODEFLOW_CHECKOUT} exists")
 
-    pyproject = CODEFLOW_CHECKOUT / "pyproject.toml"
-    scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"] if pyproject.is_file() else {}
-    report(bool(scripts), f"{pyproject} declares console scripts")
-    for command in sorted(scripts):
-        found = shutil.which(command)
-        report(found is not None, f"{command} is on PATH ({found})")
-        if found is not None:
-            result = subprocess.run([found, "--help"], capture_output=True)
-            report(result.returncode == 0, f"{command} --help exits 0")
+    commit = read_install_constant("CODEFLOW_COMMIT")
+    head = subprocess.run(
+        ["git", "-C", str(CODEFLOW_CHECKOUT), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    report(head == commit, f"{CODEFLOW_CHECKOUT} HEAD {head} is {commit}")
+
+    env = {**os.environ, "PYTHONPATH": str(CODEFLOW_CHECKOUT / "src")}
+    result = subprocess.run([sys.executable, "-m", "codeflow", "--help"], env=env, capture_output=True)
+    report(result.returncode == 0, "python -m codeflow --help exits 0")
 
 
 def check_no_dangling_links() -> None:

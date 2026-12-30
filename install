@@ -6,9 +6,9 @@ into ~/.claude/agents, the claudes, clauder, claudec and claudes-from wrapper sc
 into ~/bin, the harness-from script into ~/bin, and the pi-write and pic wrapper
 scripts into ~/bin. Also registers the status-page hooks in ~/.claude/settings.json
 (backing the file up first when it changes). Also checks out a pinned Codeflow commit
-under ~/.local/share/tl-tools/codeflow, cloning it if needed, and installs it as a
-uv tool. Also renders the phase-worker and implementer agents from their templates,
-with the shared coding guidelines spliced in, into ~/.claude/agents/phase-worker.md and
+under ~/.local/share/tl-tools/codeflow, cloning it if needed. Also renders the
+phase-worker and implementer agents from their templates, with the shared coding
+guidelines spliced in, into ~/.claude/agents/phase-worker.md and
 ~/.claude/agents/implementer.md as real files.
 
 Links into this repo that no longer resolve are removed from every destination
@@ -149,9 +149,8 @@ def run_quietly(command) -> bool:
 
 
 def install_codeflow() -> None:
-    missing = [tool for tool in ("git", "uv") if shutil.which(tool) is None]
-    if missing:
-        print(f"warning: codeflow not installed, {' and '.join(missing)} not found on PATH")
+    if shutil.which("git") is None:
+        print("warning: codeflow not installed, git not found on PATH")
         return
 
     if not CODEFLOW_CHECKOUT.is_dir():
@@ -175,13 +174,7 @@ def install_codeflow() -> None:
         print(f"warning: codeflow left as it was, could not check out commit {CODEFLOW_COMMIT}")
         return
 
-    if not run_quietly(
-        ["uv", "tool", "install", "--force", "--reinstall", str(CODEFLOW_CHECKOUT)]
-    ):
-        print("warning: codeflow checkout is present but `uv tool install` failed")
-        return
-
-    print(f"codeflow: installed {CODEFLOW_COMMIT[:7]} from {CODEFLOW_CHECKOUT} with uv tool")
+    print(f"codeflow: checked out {CODEFLOW_COMMIT[:7]} in {CODEFLOW_CHECKOUT}")
 
 
 def command_runs_script(command: str, script_name: str) -> bool:
